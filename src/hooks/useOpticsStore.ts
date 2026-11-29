@@ -21,6 +21,7 @@ import {
 } from '../lib/firebase';
 import {
   deleteStorefrontCatalogItem,
+  callStorefrontAdmin,
   fetchPublicStorefrontCatalog,
   fetchStorefrontOrdersOnce,
   formatStorefrontErrorMessage,
@@ -2547,8 +2548,12 @@ export function useOpticsStore() {
           !prev ||
           prev.status !== merged.status ||
           prev.total !== merged.total ||
+          prev.customerName !== merged.customerName ||
+          prev.customerPhone !== merged.customerPhone ||
+          prev.customerAddress !== merged.customerAddress ||
+          prev.notes !== merged.notes ||
           prev.convertedCustomerId !== merged.convertedCustomerId ||
-          prev.items.length !== merged.items.length;
+          JSON.stringify(prev.items) !== JSON.stringify(merged.items);
 
         if (changed) {
           nextToPersist.push(merged);
@@ -2601,7 +2606,7 @@ export function useOpticsStore() {
       );
       queueOrSyncWebOrderUpsert(updatedOrder);
 
-      if (storefrontUser && target.status === 'pending') {
+      if (storefrontUser && target.source !== 'wix' && target.status === 'pending') {
         void updateStorefrontOrderStatus(target.orderCode, 'confirmed').catch(() => {});
       }
 
@@ -2622,12 +2627,12 @@ export function useOpticsStore() {
       setWebOrders((prev) => prev.map((o) => (o.id === orderId ? updated : o)));
       queueOrSyncWebOrderUpsert(updated);
 
-      if (storefrontUser) {
+      if (storefrontUser && target.source !== 'wix') {
         void updateStorefrontOrderStatus(target.orderCode, nextStatus).catch(() => {});
       }
 
       const targetUrl = sanitizeWebsiteUrl(settings.websiteUrl);
-      if (targetUrl) {
+      if (targetUrl && target.source !== 'wix') {
         void fetch('/api/storefront/proxy', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -2675,11 +2680,14 @@ export function useOpticsStore() {
     importedCount: number;
     webhookCount: number;
     firebaseCount: number;
+    wixCount: number;
     apiReachable: boolean;
     note: string;
   }> => {
     let webhookCount = 0;
     let firebaseCount = 0;
+    let wixCount = 0;
+    let wixSyncError = '';
     let apiReachable = false;
     const gathered: WebOrder[] = [];
 
@@ -2710,6 +2718,20 @@ export function useOpticsStore() {
         gathered.push(...sfOrders);
       } catch {
         // handled below via state
+      }
+
+      try {
+        const wixResult = await callStorefrontAdmin<
+          { action: 'listOrders' },
+          { orders: unknown[] }
+        >({ action: 'listOrders' });
+        const wixOrders = (wixResult.orders || [])
+          .map((raw) => normalizeWebOrder(raw, 'wix'))
+          .filter((order): order is WebOrder => order !== null);
+        wixCount = wixOrders.length;
+        gathered.push(...wixOrders);
+      } catch (error) {
+        wixSyncError = error instanceof Error ? error.message : 'تعذر جلب طلبات Wix';
       }
     }
 
@@ -2752,12 +2774,12 @@ export function useOpticsStore() {
 
     const importedCount = upsertIncomingWebOrders(gathered);
     const note = storefrontUser
-      ? `تمت المزامنة: ${firebaseCount} طلب من قاعدة الموقع و${webhookCount} عبر Webhook`
+      ? `تمت المزامنة: ${firebaseCount} من قاعدة الموقع، ${wixCount} من Wix، و${webhookCount} عبر Webhook${wixSyncError ? ` · تعذر ربط Wix: ${wixSyncError}` : ''}`
       : apiReachable
       ? `تمت المزامنة مع API الموقع (${gathered.length} طلب)`
       : `تم فحص الطلبات الواردة (${webhookCount} عبر Webhook) — اربط حساب إدارة المتجر لمزامنة Firebase المباشرة`;
 
-    return { importedCount, webhookCount, firebaseCount, apiReachable, note };
+    return { importedCount, webhookCount, firebaseCount, wixCount, apiReachable, note };
   }, [storefrontUser, settings.websiteUrl, upsertIncomingWebOrders]);
 
   // Keep a ref to latest upsertIncomingWebOrders so polling & Storefront snapshot never churn

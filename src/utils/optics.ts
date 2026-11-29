@@ -2121,6 +2121,7 @@ export function normalizeWebOrder(
   const rawSource = String(obj.source ?? fallbackSource);
   const source: WebOrderSource =
     rawSource === 'storefront_firebase' ||
+    rawSource === 'wix' ||
     rawSource === 'webhook' ||
     rawSource === 'api' ||
     rawSource === 'manual'

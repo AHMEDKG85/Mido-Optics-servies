@@ -25,6 +25,7 @@ import {
   X,
 } from 'lucide-react';
 import { WebProductInput } from '../hooks/useOpticsStore';
+import { WixCatalogPanel } from './WixCatalogPanel';
 import {
   ShopSettings,
   WEB_PRODUCT_CATEGORY_LABELS,
@@ -502,6 +503,12 @@ export const WebControlPanelPage: React.FC<WebControlPanelPageProps> = ({
           )}
         </div>
       </div>
+
+      <WixCatalogPanel
+        storefrontUser={storefrontUser}
+        onSignInStorefront={onSignInStorefront}
+        onToast={onToast}
+      />
 
       {/* Add / Edit Product Form */}
       {formOpen && (

@@ -1,4 +1,5 @@
 import { FirebaseApp, getApps, initializeApp } from 'firebase/app';
+import { initializeAppCheck, ReCaptchaV3Provider } from 'firebase/app-check';
 import {
   getAuth,
   GoogleAuthProvider,
@@ -22,6 +23,8 @@ import {
   where,
   Firestore,
 } from 'firebase/firestore';
+import { connectFunctionsEmulator, getFunctions, httpsCallable } from 'firebase/functions';
+import { getDownloadURL, getStorage, ref, uploadBytesResumable } from 'firebase/storage';
 import { WebOrder, WebOrderStatus, WebProduct } from '../types/optics';
 import {
   buildStorefrontSlug,
@@ -81,12 +84,57 @@ function getOrInitStorefrontApp(): FirebaseApp {
 }
 
 const storefrontApp = getOrInitStorefrontApp();
+const appCheckSiteKey = import.meta.env.VITE_FIREBASE_APP_CHECK_SITE_KEY;
+if (appCheckSiteKey && typeof window !== 'undefined') {
+  initializeAppCheck(storefrontApp, {
+    provider: new ReCaptchaV3Provider(appCheckSiteKey),
+    isTokenAutoRefreshEnabled: true,
+  });
+}
 export const storefrontAuth = getAuth(storefrontApp);
+export const storefrontFunctions = getFunctions(storefrontApp, 'europe-west1');
+export const storefrontStorage = getStorage(storefrontApp);
+if (import.meta.env.VITE_USE_FIREBASE_EMULATORS === 'true') {
+  connectFunctionsEmulator(storefrontFunctions, '127.0.0.1', 5001);
+}
 export const storefrontDb: Firestore = initializeFirestore(
   storefrontApp,
   { experimentalAutoDetectLongPolling: true },
   STOREFRONT_DATABASE_ID
 );
+
+export async function callStorefrontAdmin<
+  Request extends Record<string, unknown>,
+  Response
+>(request: Request): Promise<Response> {
+  const manageWixStorefront = httpsCallable<Request, Response>(
+    storefrontFunctions,
+    'manageWixStorefront'
+  );
+  const result = await manageWixStorefront(request);
+  return result.data;
+}
+
+export function uploadWixCatalogImage(
+  file: File,
+  onProgress: (percent: number) => void
+): Promise<string> {
+  if (!storefrontAuth.currentUser) return Promise.reject(new Error('سجّلي الدخول بحساب إدارة المتجر لرفع الصور.'));
+  if (!['image/jpeg', 'image/png', 'image/webp', 'image/avif'].includes(file.type) || file.size >= 10 * 1024 * 1024) {
+    return Promise.reject(new Error('الصورة يجب أن تكون JPEG أو PNG أو WebP أو AVIF وأقل من 10 ميجابايت.'));
+  }
+  const filename = file.name.replace(/[^a-zA-Z0-9._-]+/g, '-').slice(0, 100) || 'product-image';
+  const storageRef = ref(storefrontStorage, `product-images/wix-catalog/${Date.now()}-${crypto.randomUUID()}-${filename}`);
+  const upload = uploadBytesResumable(storageRef, file, { contentType: file.type });
+  return new Promise((resolve, reject) => {
+    upload.on(
+      'state_changed',
+      (snapshot) => onProgress(Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 100)),
+      reject,
+      () => { void getDownloadURL(upload.snapshot.ref).then(resolve, reject); }
+    );
+  });
+}
 
 const storefrontProvider = new GoogleAuthProvider();
 storefrontProvider.setCustomParameters({ prompt: 'select_account' });

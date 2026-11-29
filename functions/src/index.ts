@@ -4,9 +4,12 @@ import { getAuth } from 'firebase-admin/auth';
 import { FieldValue, getFirestore, Timestamp } from 'firebase-admin/firestore';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
 import { setGlobalOptions } from 'firebase-functions/v2';
+import { defineSecret } from 'firebase-functions/params';
 
 const PROJECT_ID = 'gen-lang-client-0748882445';
 const DATABASE_ID = 'ai-studio-midooptics-b2b8b67a-82b2-4742-970e-5fe3b0f6abca';
+const WIX_SITE_ID = '70f73518-a6fc-4fdb-b085-4ac7625e5b6d';
+const wixApiKey = defineSecret('WIX_API_KEY');
 const app = initializeApp({ projectId: PROJECT_ID });
 const db = getFirestore(app, DATABASE_ID);
 setGlobalOptions({ region: 'europe-west1', maxInstances: 10, memory: '256MiB', enforceAppCheck: process.env.FUNCTIONS_EMULATOR !== 'true' });
@@ -59,6 +62,200 @@ function newCode(prefix: string) {
 function auditRef() { return db.collection('storefront_audit').doc(); }
 
 function roundMoney(amount: number) { return Math.round(amount); }
+
+type WixProductWrite = {
+  name: string;
+  description: string;
+  price: number;
+  sku: string;
+  visible: boolean;
+  imageUrl: string;
+};
+
+function wixRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' ? value as Record<string, unknown> : {};
+}
+
+function wixText(value: unknown, max: number): string {
+  return String(value ?? '').trim().replace(/[\u0000-\u001f]/g, '').slice(0, max);
+}
+
+function validateWixImageUrl(value: unknown): string {
+  const raw = wixText(value, 2048);
+  if (!raw) return '';
+  let parsed: URL;
+  try { parsed = new URL(raw); } catch { throw new HttpsError('invalid-argument', 'رابط صورة المنتج غير صالح.'); }
+  if (parsed.protocol !== 'https:' || !parsed.hostname || parsed.username || parsed.password || parsed.hostname === 'localhost' || parsed.hostname.endsWith('.local') || parsed.hostname.endsWith('.internal')) {
+    throw new HttpsError('invalid-argument', 'استخدمي رابط صورة عام يبدأ بـ https://.');
+  }
+  return parsed.toString();
+}
+
+function normalizeWixProduct(value: unknown) {
+  const product = wixRecord(value);
+  const priceData = wixRecord(product.priceData);
+  const stock = wixRecord(product.stock);
+  const media = wixRecord(product.media);
+  const mainMedia = wixRecord(media.mainMedia);
+  const mainImage = wixRecord(mainMedia.image);
+  const items = Array.isArray(media.items) ? media.items as unknown[] : [];
+  const firstItem = wixRecord(items[0]);
+  const firstImage = wixRecord(firstItem.image);
+  const quantity = Number(stock.quantity);
+  return {
+    id: wixText(product.id, 64),
+    name: wixText(product.name, 80),
+    description: wixText(product.description, 8000),
+    price: Number(priceData.price) || 0,
+    currency: wixText(priceData.currency, 8) || 'EGP',
+    visible: product.visible === true,
+    sku: wixText(product.sku, 40),
+    imageUrl: wixText(mainImage.url || firstImage.url, 2048),
+    stockQuantity: Number.isFinite(quantity) ? quantity : null,
+    trackInventory: stock.trackInventory === true,
+  };
+}
+
+function validateWixProduct(value: unknown): WixProductWrite {
+  const raw = wixRecord(value);
+  const name = wixText(raw.name, 80);
+  const description = wixText(raw.description, 8000);
+  const price = Number(raw.price);
+  const sku = wixText(raw.sku, 40);
+  if (name.length < 1) throw new HttpsError('invalid-argument', 'اكتبي اسم المنتج.');
+  if (!Number.isFinite(price) || price <= 0 || price > 999_999_999.99) throw new HttpsError('invalid-argument', 'السعر غير صالح.');
+  if (sku && !/^[\p{L}\p{N}._-]{1,40}$/u.test(sku)) throw new HttpsError('invalid-argument', 'رمز SKU يقبل الحروف والأرقام والشرطة فقط.');
+  return { name, description, price, sku, visible: raw.visible === true, imageUrl: validateWixImageUrl(raw.imageUrl) };
+}
+
+async function wixRequest(path: string, method: 'GET' | 'POST' | 'PATCH' | 'DELETE', body?: unknown) {
+  const apiKey = wixApiKey.value().trim();
+  if (!apiKey) throw new HttpsError('failed-precondition', 'WIX_API_KEY غير مضبوط في Firebase Functions.');
+  const response = await fetch(`https://www.wixapis.com${path}`, {
+    method,
+    headers: {
+      Authorization: apiKey,
+      'wix-site-id': WIX_SITE_ID,
+      ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+    },
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+  });
+  const raw = await response.text();
+  let data: Record<string, unknown> = {};
+  try { data = wixRecord(JSON.parse(raw)); } catch { /* keep the provider body out of callable errors */ }
+  if (!response.ok) {
+    const requestId = wixText(response.headers.get('x-wix-request-id') || data.requestId, 100);
+    if (response.status === 401 || response.status === 403) {
+      throw new HttpsError('failed-precondition', `Wix rejected the server key or its scopes.${requestId ? ` Wix request: ${requestId}` : ''}`);
+    }
+    if (response.status === 400 || response.status === 422) {
+      throw new HttpsError('invalid-argument', `Wix rejected the product or order request.${requestId ? ` Wix request: ${requestId}` : ''}`);
+    }
+    if (response.status === 429 || response.status >= 500) {
+      throw new HttpsError('unavailable', `Wix is temporarily unavailable.${requestId ? ` Wix request: ${requestId}` : ''}`);
+    }
+    throw new HttpsError('failed-precondition', `Wix request failed (${response.status}).${requestId ? ` Wix request: ${requestId}` : ''}`);
+  }
+  return data;
+}
+
+async function queryWixProducts() {
+  const products: unknown[] = [];
+  let offset = 0;
+  let total = Number.POSITIVE_INFINITY;
+  while (offset < total && offset < 500) {
+    const result = await wixRequest('/stores-reader/v1/products/query', 'POST', {
+      includeHiddenProducts: true,
+      includeVariants: false,
+      query: { paging: { limit: 100, offset } },
+    });
+    const page = Array.isArray(result.products) ? result.products : [];
+    const metadata = wixRecord(result.metadata);
+    total = Number(result.totalResults) || 0;
+    products.push(...page);
+    if (page.length === 0) break;
+    offset += page.length;
+    if (Number(metadata.offset) >= 0 && Number(metadata.items) === 0) break;
+  }
+  return products.map(normalizeWixProduct).filter((product) => product.id && product.name);
+}
+
+function wixOrderStatus(order: Record<string, unknown>): string {
+  const status = wixText(order.status, 40).toUpperCase();
+  if (status === 'CANCELED' || status === 'REJECTED') return 'cancelled';
+  if (status === 'PENDING') return 'pending';
+  if (wixText(order.fulfillmentStatus, 40).toUpperCase() === 'FULFILLED') return 'delivered';
+  return 'confirmed';
+}
+
+function mapWixOrder(value: unknown) {
+  const order = wixRecord(value);
+  const id = wixText(order.id, 64);
+  const billingInfo = wixRecord(order.billingInfo);
+  const recipientInfo = wixRecord(order.recipientInfo);
+  const billingContact = wixRecord(billingInfo.contactDetails);
+  const recipientContact = wixRecord(recipientInfo.contactDetails);
+  const buyerInfo = wixRecord(order.buyerInfo);
+  const billingAddress = wixRecord(billingInfo.address);
+  const recipientAddress = wixRecord(recipientInfo.address);
+  const address = Object.keys(recipientAddress).length ? recipientAddress : billingAddress;
+  const contact = Object.keys(recipientContact).length ? recipientContact : billingContact;
+  const customerName = [contact.firstName, contact.lastName].map((part) => wixText(part, 100)).filter(Boolean).join(' ') || wixText(buyerInfo.email, 120) || 'عميل متجر Wix';
+  const customerPhone = wixText(contact.phone, 32);
+  const customerAddress = [address.addressLine, address.addressLine2, address.city, address.subdivision, address.postalCode, address.country]
+    .map((part) => wixText(part, 120)).filter(Boolean).join('، ').slice(0, 240);
+  const lineItems = Array.isArray(order.lineItems) ? order.lineItems as unknown[] : [];
+  const items = lineItems.slice(0, 20).map((raw, index) => {
+    const line = wixRecord(raw);
+    const name = wixRecord(line.productName);
+    const price = wixRecord(line.price);
+    const catalogReference = wixRecord(line.catalogReference);
+    return {
+      id: wixText(line.id, 64) || String(index + 1),
+      productId: wixText(catalogReference.catalogItemId, 64),
+      productName: wixText(name.translated || name.original || line.name, 140) || 'منتج Wix',
+      category: 'wix',
+      colorName: '',
+      colorHex: '',
+      imageUrl: '',
+      framePrice: Number.parseFloat(String(price.amount || '0')) || 0,
+      lensPrice: 0,
+      quantity: Math.max(1, Math.min(999, Math.trunc(Number(line.quantity) || 1))),
+      orderType: 'standard',
+    };
+  });
+  const priceSummary = wixRecord(order.priceSummary);
+  const total = Number.parseFloat(String(wixRecord(priceSummary.total).amount || '0')) || 0;
+  const number = Number(order.number);
+  return {
+    id: `wix_${id}`,
+    orderCode: `WIX-${Number.isFinite(number) && number > 0 ? number : id.slice(0, 10)}`,
+    invoiceNumber: `WIX-${Number.isFinite(number) && number > 0 ? number : id.slice(0, 10)}`,
+    customerName,
+    customerPhone,
+    customerAddress,
+    notes: `Wix · ${wixText(order.paymentStatus, 40) || 'حالة الدفع غير متاحة'}${lineItems.length > 20 ? ' · أول 20 بنداً فقط في هذه المزامنة' : ''}`,
+    items,
+    frameSubtotal: total,
+    lensSubtotal: 0,
+    total,
+    status: wixOrderStatus(order),
+    source: 'wix',
+    createdAt: wixText(order.createdDate, 40),
+    updatedAt: wixText(order.updatedDate, 40),
+  };
+}
+
+async function searchWixOrders(status?: 'PENDING') {
+  const result = await wixRequest('/ecom/v1/orders/search', 'POST', {
+    search: {
+      ...(status ? { filter: { status } } : {}),
+      sort: [{ fieldName: 'createdDate', order: 'DESC' }],
+      cursorPaging: { limit: 100 },
+    },
+  });
+  return Array.isArray(result.orders) ? result.orders : [];
+}
 
 async function readInventoryRefs(transaction: FirebaseFirestore.Transaction, order: OrderRecord) {
   const productIds = [...new Set(order.items.map((item) => item.productId))];
@@ -571,6 +768,83 @@ export const updateStorefrontInventory = onCall(async (request) => {
     transaction.set(auditRef(), { actorUid: admin.uid, action: 'product.inventory_updated', targetId: productId, createdAt: FieldValue.serverTimestamp(), outcome: 'success', variants: [...updates.entries()].map(([variantId, value]) => ({ variantId, stock: value.stock })) });
   });
   return { ok: true };
+});
+
+export const manageWixStorefront = onCall({ secrets: [wixApiKey] }, async (request) => {
+  requireAdmin(request);
+  const action = cleanText(request.data?.action, 32);
+  if (action === 'listProducts') {
+    return { products: await queryWixProducts() };
+  }
+  if (action === 'saveProduct') {
+    const product = validateWixProduct(request.data?.product);
+    const existingId = cleanText(request.data?.productId, 64);
+    if (existingId && !/^[0-9a-f-]{36}$/i.test(existingId)) throw new HttpsError('invalid-argument', 'معرّف المنتج غير صالح.');
+    const body = {
+      product: {
+        name: product.name,
+        productType: 'physical',
+        description: product.description,
+        priceData: { price: product.price },
+        visible: product.visible,
+        sku: product.sku,
+        brand: 'MIDO OPTICS',
+      },
+    };
+    const result = await wixRequest(
+      existingId ? `/stores/v1/products/${encodeURIComponent(existingId)}` : '/stores/v1/products',
+      existingId ? 'PATCH' : 'POST',
+      body
+    );
+    const saved = wixRecord(result.product);
+    const productId = cleanText(saved.id || existingId, 64);
+    if (!productId) throw new HttpsError('internal', 'Wix لم يرجع معرّف المنتج بعد الحفظ.');
+    let imageWarning = false;
+    if (!existingId && product.imageUrl) {
+      try {
+        await wixRequest(`/stores/v1/products/${encodeURIComponent(productId)}/media`, 'POST', {
+          media: [{ url: product.imageUrl }],
+        });
+      } catch {
+        imageWarning = true;
+      }
+    }
+    return {
+      product: {
+        ...normalizeWixProduct(saved),
+        id: productId,
+        imageUrl: product.imageUrl && !imageWarning ? product.imageUrl : normalizeWixProduct(saved).imageUrl,
+      },
+      imageWarning,
+    };
+  }
+  if (action === 'setProductVisibility') {
+    const productId = cleanText(request.data?.productId, 64);
+    if (!/^[0-9a-f-]{36}$/i.test(productId) || typeof request.data?.visible !== 'boolean') {
+      throw new HttpsError('invalid-argument', 'بيانات حالة المنتج غير صالحة.');
+    }
+    const result = await wixRequest(`/stores/v1/products/${encodeURIComponent(productId)}`, 'PATCH', {
+      product: { visible: request.data.visible },
+    });
+    return { product: normalizeWixProduct(result.product) };
+  }
+  if (action === 'listOrders') {
+    const [defaultOrders, pendingOrders] = await Promise.all([
+      searchWixOrders(),
+      searchWixOrders('PENDING'),
+    ]);
+    const uniqueOrders = new Map<string, unknown>();
+    for (const raw of [...defaultOrders, ...pendingOrders]) {
+      const id = cleanText(wixRecord(raw).id, 64);
+      if (id) uniqueOrders.set(id, raw);
+    }
+    const orders = [...uniqueOrders.values()]
+      .map(mapWixOrder)
+      .sort((a, b) => Date.parse(String(b.createdAt || '')) - Date.parse(String(a.createdAt || '')))
+      .slice(0, 100);
+    return { orders };
+  }
+  throw new HttpsError('invalid-argument', 'طلب إدارة Wix غير معروف.');
 });
 
 export const saveStorefrontCoupon = onCall(async (request) => {

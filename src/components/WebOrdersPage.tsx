@@ -63,6 +63,7 @@ interface WebOrdersPageProps {
 
 const SOURCE_LABELS: Record<WebOrderSource, string> = {
   storefront_firebase: 'الموقع مباشر',
+  wix: 'متجر Wix',
   webhook: 'Webhook',
   api: 'API الموقع',
   manual: 'يدوي',

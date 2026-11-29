@@ -37,6 +37,25 @@ The emulator commands start isolated local Auth and Firestore services; they do 
 5. Bootstrap the store owner with the `owner` command below. The owner claim also grants admin access and is required to manage staff claims in `/shop-admin`. The storefront admin accepts the existing Google provider; customer checkout still requires SMS-verified phone auth. Only the owner can grant/revoke staff admin access; refresh each user’s ID token after changing a claim.
 6. Register the web app with Firebase App Check and a reCAPTCHA v3 provider. Set `VITE_FIREBASE_APP_CHECK_SITE_KEY` to that provider’s site key in the production web environment. Deployed callable Functions enforce App Check; only the local Functions emulator disables enforcement.
 
+## Wix catalog and order sync
+
+The Website Control Panel has a separate **Wix products** panel. It reads Catalog V1 products, creates and edits basic physical products (name, description, EGP price, SKU, visibility, and an optional uploaded image or public HTTPS image URL), and can hide or publish them. The website orders page imports the latest Wix orders when **Sync orders now** is selected. Imported Wix order status in the operations app is a local workflow label; payment and fulfillment facts shown in the note remain sourced from Wix. Inventory variants and replacing an existing Wix product image are still managed in Wix.
+
+Wix credentials are used only by the existing storefront Cloud Functions project. The backend callable requires a Firebase Auth admin claim and App Check. In Wix, create an API key restricted to the Mido site and grant these scopes:
+
+- `SCOPE.DC-STORES.MANAGE-PRODUCTS`
+- `SCOPE.DC-STORES.READ-PRODUCTS`
+- `SCOPE.DC-STORES.READ-ORDERS`
+
+Store the API key in Firebase Secret Manager through the CLI prompt, never in chat, `.env`, browser code, or Git:
+
+```powershell
+firebase functions:secrets:set WIX_API_KEY --project gen-lang-client-0748882445
+firebase deploy --config firebase.storefront.json --project gen-lang-client-0748882445 --only functions
+```
+
+The API key is sent only from Cloud Functions, paired with the fixed Wix site ID in the server code. The Functions deployment also needs the existing production App Check configuration. Review the deployment gate below before deploying; local implementation does not set the secret or deploy production Functions.
+
 Store staff can configure loyalty points in the storefront admin settings. Points are earned only after the full order is marked picked up and paid. Redemptions are debited during order creation, restored on eligible cancellation/refund, and validated against the server-side balance and per-order cap.
 
 The storefront supports manual payment verification; no card processor, Fawry API, Vodafone API, or InstaPay API connection is implemented. Marking an order delivered records payment of the remaining balance. Recording a refund requires staff to issue it outside the website first and enter the refund transaction reference.

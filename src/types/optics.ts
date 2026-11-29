@@ -230,7 +230,7 @@ export interface WebOrderPrescription {
   imageUrl: string;
 }
 
-export type WebOrderSource = 'storefront_firebase' | 'webhook' | 'api' | 'manual';
+export type WebOrderSource = 'storefront_firebase' | 'wix' | 'webhook' | 'api' | 'manual';
 
 export interface WebOrder {
   id: string;
