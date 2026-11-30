@@ -738,10 +738,43 @@ export function useOpticsStore() {
 
   const commitDeleteToFirestore = useCallback(async (customerId: string, tok?: string) => {
     const id = sanitizeId(customerId);
-    const batch = writeBatch(db);
-    batch.delete(doc(db, 'customers', id));
+    const customerRef = doc(db, 'customers', id);
+    let customerExists = knownServerCustomerIds.current.has(id);
+    if (!customerExists) {
+      try {
+        const snap = await getDoc(customerRef);
+        customerExists = snap.exists();
+      } catch {
+        customerExists = false;
+      }
+    }
+
+    let trackRef: ReturnType<typeof doc> | null = null;
+    let trackExists = false;
     if (tok) {
-      batch.delete(doc(db, 'track', sanitizeToken(tok)));
+      const cleanTok = sanitizeToken(tok);
+      if (cleanTok.length >= 8) {
+        trackRef = doc(db, 'track', cleanTok);
+        try {
+          const trackSnap = await getDoc(trackRef);
+          trackExists = trackSnap.exists();
+        } catch {
+          trackExists = false;
+        }
+      }
+    }
+
+    if (!customerExists && !trackExists) {
+      knownServerCustomerIds.current.delete(id);
+      return;
+    }
+
+    const batch = writeBatch(db);
+    if (customerExists) {
+      batch.delete(customerRef);
+    }
+    if (trackExists && trackRef) {
+      batch.delete(trackRef);
     }
     try {
       await batch.commit();
@@ -813,8 +846,22 @@ export function useOpticsStore() {
 
   const commitPriceDeleteToFirestore = useCallback(async (priceId: string) => {
     const id = sanitizeId(priceId, 'p');
+    const priceRef = doc(db, 'prices', id);
+    let exists = knownServerPriceIds.current.has(id);
+    if (!exists) {
+      try {
+        const snap = await getDoc(priceRef);
+        exists = snap.exists();
+      } catch {
+        exists = false;
+      }
+    }
+    if (!exists) {
+      knownServerPriceIds.current.delete(id);
+      return;
+    }
     try {
-      await deleteDoc(doc(db, 'prices', id));
+      await deleteDoc(priceRef);
       knownServerPriceIds.current.delete(id);
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `prices/${id}`);
@@ -961,10 +1008,43 @@ export function useOpticsStore() {
 
   const commitRepairDeleteToFirestore = useCallback(async (repairId: string, tok?: string) => {
     const id = sanitizeId(repairId, 'r');
-    const batch = writeBatch(db);
-    batch.delete(doc(db, 'repairs', id));
+    const repairRef = doc(db, 'repairs', id);
+    let repairExists = knownServerRepairIds.current.has(id);
+    if (!repairExists) {
+      try {
+        const snap = await getDoc(repairRef);
+        repairExists = snap.exists();
+      } catch {
+        repairExists = false;
+      }
+    }
+
+    let trackRef: ReturnType<typeof doc> | null = null;
+    let trackExists = false;
     if (tok) {
-      batch.delete(doc(db, 'repairTrack', sanitizeToken(tok)));
+      const cleanTok = sanitizeToken(tok);
+      if (cleanTok.length >= 8) {
+        trackRef = doc(db, 'repairTrack', cleanTok);
+        try {
+          const trackSnap = await getDoc(trackRef);
+          trackExists = trackSnap.exists();
+        } catch {
+          trackExists = false;
+        }
+      }
+    }
+
+    if (!repairExists && !trackExists) {
+      knownServerRepairIds.current.delete(id);
+      return;
+    }
+
+    const batch = writeBatch(db);
+    if (repairExists) {
+      batch.delete(repairRef);
+    }
+    if (trackExists && trackRef) {
+      batch.delete(trackRef);
     }
     try {
       await batch.commit();
@@ -1042,8 +1122,22 @@ export function useOpticsStore() {
 
   const commitWebProductDeleteToFirestore = useCallback(async (productId: string) => {
     const id = sanitizeId(productId, 'wp');
+    const productRef = doc(db, 'webProducts', id);
+    let exists = knownServerWebProductIds.current.has(id);
+    if (!exists) {
+      try {
+        const snap = await getDoc(productRef);
+        exists = snap.exists();
+      } catch {
+        exists = false;
+      }
+    }
+    if (!exists) {
+      knownServerWebProductIds.current.delete(id);
+      return;
+    }
     try {
-      await deleteDoc(doc(db, 'webProducts', id));
+      await deleteDoc(productRef);
       knownServerWebProductIds.current.delete(id);
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `webProducts/${id}`);
@@ -1112,8 +1206,20 @@ export function useOpticsStore() {
 
   const commitWebOrderDeleteToFirestore = useCallback(async (orderId: string, orderCode?: string) => {
     const id = sanitizeId(orderId, 'wo');
+    const orderRef = doc(db, 'webOrders', id);
+    let exists = knownServerWebOrderIds.current.has(id);
+    if (!exists) {
+      try {
+        const snap = await getDoc(orderRef);
+        exists = snap.exists();
+      } catch {
+        exists = false;
+      }
+    }
     try {
-      await deleteDoc(doc(db, 'webOrders', id));
+      if (exists) {
+        await deleteDoc(orderRef);
+      }
       knownServerWebOrderIds.current.delete(id);
       if (orderCode && storefrontUser && !(user && user.emailVerified)) {
         await deleteStorefrontOrder(orderCode);
@@ -1121,7 +1227,7 @@ export function useOpticsStore() {
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `webOrders/${id}`);
     }
-  }, [storefrontUser]);
+  }, [storefrontUser, user]);
 
   // Flush queued offline/pre-login ops when authenticated & online
   const flushPendingOps = useCallback(async () => {
@@ -1857,9 +1963,14 @@ export function useOpticsStore() {
       }
 
       if (user && user.emailVerified) {
-        void commitDeleteToFirestore(customerId, target?.tok).catch((err) => {
-          setSyncError(err instanceof Error ? err.message : 'تعذر الحذف من السحابة');
-        });
+        setPendingOps((prev) => prev.filter((op) => op.customerId !== customerId));
+        void commitDeleteToFirestore(customerId, target?.tok)
+          .then(() => {
+            setSyncError(null);
+          })
+          .catch((err) => {
+            setSyncError(err instanceof Error ? err.message : 'تعذر الحذف من السحابة');
+          });
       } else {
         setPendingOps((prev) => [
           ...prev.filter((op) => op.customerId !== customerId),
@@ -2060,9 +2171,14 @@ export function useOpticsStore() {
       setPriceItems((prev) => prev.filter((p) => p.id !== priceId));
 
       if (user && user.emailVerified) {
-        void commitPriceDeleteToFirestore(priceId).catch((err) => {
-          setSyncError(err instanceof Error ? err.message : 'تعذر الحذف من السحابة');
-        });
+        setPendingPriceOps((prev) => prev.filter((op) => op.priceId !== priceId));
+        void commitPriceDeleteToFirestore(priceId)
+          .then(() => {
+            setSyncError(null);
+          })
+          .catch((err) => {
+            setSyncError(err instanceof Error ? err.message : 'تعذر الحذف من السحابة');
+          });
       } else {
         setPendingPriceOps((prev) => [
           ...prev.filter((op) => op.priceId !== priceId),
@@ -2229,9 +2345,14 @@ export function useOpticsStore() {
       setRepairs((prev) => prev.filter((r) => r.id !== repairId));
 
       if (user && user.emailVerified) {
-        void commitRepairDeleteToFirestore(repairId, target?.tok).catch((err) => {
-          setSyncError(err instanceof Error ? err.message : 'تعذر الحذف من السحابة');
-        });
+        setPendingRepairOps((prev) => prev.filter((op) => op.repairId !== repairId));
+        void commitRepairDeleteToFirestore(repairId, target?.tok)
+          .then(() => {
+            setSyncError(null);
+          })
+          .catch((err) => {
+            setSyncError(err instanceof Error ? err.message : 'تعذر الحذف من السحابة');
+          });
       } else {
         setPendingRepairOps((prev) => [
           ...prev.filter((op) => op.repairId !== repairId),
@@ -2497,9 +2618,14 @@ export function useOpticsStore() {
       setWebProducts((prev) => prev.filter((p) => p.id !== productId));
 
       if (user && user.emailVerified) {
-        void commitWebProductDeleteToFirestore(productId).catch((err) => {
-          setSyncError(err instanceof Error ? err.message : 'تعذر الحذف من السحابة');
-        });
+        setPendingWebProductOps((prev) => prev.filter((op) => op.productId !== productId));
+        void commitWebProductDeleteToFirestore(productId)
+          .then(() => {
+            setSyncError(null);
+          })
+          .catch((err) => {
+            setSyncError(err instanceof Error ? err.message : 'تعذر الحذف من السحابة');
+          });
       } else {
         setPendingWebProductOps((prev) => [
           ...prev.filter((op) => op.productId !== productId),
@@ -2801,9 +2927,19 @@ export function useOpticsStore() {
       }
 
       if (user && user.emailVerified) {
-        void commitWebOrderDeleteToFirestore(orderId, orderCode).catch((err) => {
-          setSyncError(err instanceof Error ? err.message : 'تعذر حذف طلب الموقع');
-        });
+        setPendingWebOrderOps((prev) =>
+          prev.filter((op) =>
+            op.orderId !== orderId &&
+            (!orderCode || normalizeWebOrderCode(op.orderCode || op.order?.orderCode) !== orderCode)
+          )
+        );
+        void commitWebOrderDeleteToFirestore(orderId, orderCode)
+          .then(() => {
+            setSyncError(null);
+          })
+          .catch((err) => {
+            setSyncError(err instanceof Error ? err.message : 'تعذر حذف طلب الموقع');
+          });
       } else {
         setPendingWebOrderOps((prev) => [
           ...prev.filter((op) =>

@@ -287,7 +287,7 @@ service cloud.firestore {
 
     // --- Collection Rules ---
     match /customers/{customerId} {
-      allow get: if isSignedIn() && isVerified() && isValidId(customerId) && existing().ownerId == request.auth.uid;
+      allow get: if isSignedIn() && isVerified() && isValidId(customerId) && (resource == null || existing().ownerId == request.auth.uid);
       allow list: if isSignedIn() && isVerified() && resource.data.ownerId == request.auth.uid;
 
       allow create: if isSignedIn() && isVerified()
@@ -313,7 +313,7 @@ service cloud.firestore {
           || incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'frame', 'lens', 'framePrice', 'lensPrice', 'total', 'paid', 'photo', 'r', 'l', 'add', 'ipd', 'usageType', 'pickupDate', 'status', 'hist', 'delivered', 'updatedAt'])
         );
 
-      allow delete: if isSignedIn() && isVerified() && isValidId(customerId) && existing().ownerId == request.auth.uid;
+      allow delete: if isSignedIn() && isVerified() && isValidId(customerId) && (resource == null || existing().ownerId == request.auth.uid);
     }
 
     match /track/{trackId} {
@@ -347,7 +347,7 @@ service cloud.firestore {
           || incoming().diff(existing()).affectedKeys().hasOnly(['shopName', 'n', 'frame', 'lens', 'total', 'paid', 'ph', 'r', 'l', 'add', 'ipd', 'usageType', 'pickupDate', 's', 'h', 'delivered', 'updatedAt'])
         );
 
-      allow delete: if isSignedIn() && isVerified() && isValidId(trackId) && existing().ownerId == request.auth.uid;
+      allow delete: if isSignedIn() && isVerified() && isValidId(trackId) && trackId.size() >= 8 && (resource == null || existing().ownerId == request.auth.uid);
     }
 
     match /settings/{userId} {
@@ -374,7 +374,7 @@ service cloud.firestore {
     }
 
     match /prices/{priceId} {
-      allow get: if isSignedIn() && isVerified() && isValidId(priceId) && existing().ownerId == request.auth.uid;
+      allow get: if isSignedIn() && isVerified() && isValidId(priceId) && (resource == null || existing().ownerId == request.auth.uid);
       allow list: if isSignedIn() && isVerified() && resource.data.ownerId == request.auth.uid;
 
       allow create: if isSignedIn() && isVerified()
@@ -394,11 +394,11 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'price', 'notes', 'photo', 'updatedAtMs', 'updatedAt']);
 
-      allow delete: if isSignedIn() && isVerified() && isValidId(priceId) && existing().ownerId == request.auth.uid;
+      allow delete: if isSignedIn() && isVerified() && isValidId(priceId) && (resource == null || existing().ownerId == request.auth.uid);
     }
 
     match /repairs/{repairId} {
-      allow get: if isSignedIn() && isVerified() && isValidId(repairId) && existing().ownerId == request.auth.uid;
+      allow get: if isSignedIn() && isVerified() && isValidId(repairId) && (resource == null || existing().ownerId == request.auth.uid);
       allow list: if isSignedIn() && isVerified() && resource.data.ownerId == request.auth.uid;
 
       allow create: if isSignedIn() && isVerified()
@@ -424,7 +424,7 @@ service cloud.firestore {
           || incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'glassesType', 'weldingType', 'representativeName', 'cost', 'paid', 'notes', 'pickupDate', 'status', 'hist', 'delivered', 'updatedAt'])
         );
 
-      allow delete: if isSignedIn() && isVerified() && isValidId(repairId) && existing().ownerId == request.auth.uid;
+      allow delete: if isSignedIn() && isVerified() && isValidId(repairId) && (resource == null || existing().ownerId == request.auth.uid);
     }
 
     match /repairTrack/{trackId} {
@@ -457,11 +457,11 @@ service cloud.firestore {
           || incoming().diff(existing()).affectedKeys().hasOnly(['shopName', 'n', 'glassesType', 'weldingType', 'representativeName', 'cost', 'paid', 'pickupDate', 's', 'h', 'delivered', 'updatedAt'])
         );
 
-      allow delete: if isSignedIn() && isVerified() && isValidId(trackId) && existing().ownerId == request.auth.uid;
+      allow delete: if isSignedIn() && isVerified() && isValidId(trackId) && trackId.size() >= 8 && (resource == null || existing().ownerId == request.auth.uid);
     }
 
     match /webProducts/{productId} {
-      allow get: if isSignedIn() && isVerified() && isValidId(productId) && existing().ownerId == request.auth.uid;
+      allow get: if isSignedIn() && isVerified() && isValidId(productId) && (resource == null || existing().ownerId == request.auth.uid);
       allow list: if isSignedIn() && isVerified() && resource.data.ownerId == request.auth.uid;
 
       allow create: if isSignedIn() && isVerified()
@@ -484,11 +484,11 @@ service cloud.firestore {
           || incoming().diff(existing()).affectedKeys().hasOnly(['available', 'updatedAtMs', 'updatedAt'])
         );
 
-      allow delete: if isSignedIn() && isVerified() && isValidId(productId) && existing().ownerId == request.auth.uid;
+      allow delete: if isSignedIn() && isVerified() && isValidId(productId) && (resource == null || existing().ownerId == request.auth.uid);
     }
 
     match /webOrders/{orderId} {
-      allow get: if isSignedIn() && isVerified() && isValidId(orderId) && existing().ownerId == request.auth.uid;
+      allow get: if isSignedIn() && isVerified() && isValidId(orderId) && (resource == null || existing().ownerId == request.auth.uid);
       allow list: if isSignedIn() && isVerified() && resource.data.ownerId == request.auth.uid;
 
       allow create: if isSignedIn() && isVerified()
@@ -513,7 +513,7 @@ service cloud.firestore {
           || incoming().diff(existing()).affectedKeys().hasOnly(['orderCode', 'invoiceNumber', 'orderType', 'customerName', 'customerPhone', 'customerAddress', 'notes', 'items', 'prescription', 'frameSubtotal', 'lensSubtotal', 'total', 'status', 'source', 'convertedCustomerId', 'updatedAtMs', 'updatedAt'])
         );
 
-      allow delete: if isSignedIn() && isVerified() && isValidId(orderId) && existing().ownerId == request.auth.uid;
+      allow delete: if isSignedIn() && isVerified() && isValidId(orderId) && (resource == null || existing().ownerId == request.auth.uid);
     }
 
     match /test/connection {
