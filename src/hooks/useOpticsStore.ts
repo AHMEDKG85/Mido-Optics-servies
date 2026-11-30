@@ -18,6 +18,7 @@ import {
   db,
   handleFirestoreError,
   OperationType,
+  testConnection,
 } from '../lib/firebase';
 import {
   deleteStorefrontCatalogItem,
@@ -33,15 +34,19 @@ import {
 import {
   CustomerRecord,
   DEFAULT_WA_TEMPLATE,
+  FirestoreConnectionCheck,
   PendingPriceSyncOp,
   PendingRepairSyncOp,
   PendingSyncOp,
+  PendingSyncSummaryItem,
   PendingWebOrderSyncOp,
   PendingWebProductSyncOp,
   PriceItem,
   PriceItemCategory,
   RepairRecord,
   ShopSettings,
+  SyncCollectionKey,
+  SyncErrorLogEntry,
   SyncState,
   UsageType,
   WebOrder,
@@ -55,6 +60,7 @@ import {
   applyRepairDeliverySettlement,
   buildStorefrontSlug,
   clampNumber,
+  classifyFirestoreSyncError,
   DEFAULT_STOREFRONT_WEBSITE_URL,
   generateCustomerId,
   generatePriceItemId,
@@ -100,6 +106,50 @@ const STORAGE_PENDING_WEB_PRODUCTS_KEY = 'mido_pending_web_product_ops_v1';
 const STORAGE_WEB_ORDERS_KEY = 'mido_web_orders_v1';
 const STORAGE_PENDING_WEB_ORDERS_KEY = 'mido_pending_web_order_ops_v1';
 const STORAGE_SETTINGS_KEY = 'mido_settings_v1';
+const STORAGE_SYNC_ERROR_LOGS_KEY = 'mido_sync_error_logs_v1';
+const STORAGE_LAST_SYNC_AT_KEY = 'mido_last_sync_at_v1';
+
+function readSyncErrorLogs(): SyncErrorLogEntry[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_SYNC_ERROR_LOGS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.slice(0, 50) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeSyncErrorLogs(logs: SyncErrorLogEntry[]): void {
+  try {
+    localStorage.setItem(STORAGE_SYNC_ERROR_LOGS_KEY, JSON.stringify(logs.slice(0, 50)));
+  } catch {
+    // Ignore storage quota errors gracefully
+  }
+}
+
+function readLastSyncAt(): number | null {
+  try {
+    const raw = localStorage.getItem(STORAGE_LAST_SYNC_AT_KEY);
+    if (!raw) return null;
+    const num = Number(raw);
+    return Number.isFinite(num) && num > 0 ? num : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeLastSyncAt(ts: number | null): void {
+  try {
+    if (ts && Number.isFinite(ts)) {
+      localStorage.setItem(STORAGE_LAST_SYNC_AT_KEY, String(ts));
+    } else {
+      localStorage.removeItem(STORAGE_LAST_SYNC_AT_KEY);
+    }
+  } catch {
+    // Ignore storage errors gracefully
+  }
+}
 
 const DEFAULT_SETTINGS: ShopSettings = {
   shopName: 'Mido Optics',
@@ -429,6 +479,18 @@ export function useOpticsStore() {
   const [settings, setSettings] = useState<ShopSettings>(() => readLocalSettings());
   const [firestorePendingWrites, setFirestorePendingWrites] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
+  const [lastSuccessfulSyncAt, setLastSuccessfulSyncAt] = useState<number | null>(() =>
+    readLastSyncAt()
+  );
+  const [connectionCheck, setConnectionCheck] = useState<FirestoreConnectionCheck>({
+    status: 'unknown',
+    checkedAt: null,
+    latencyMs: null,
+    message: '',
+  });
+  const [syncErrorLogs, setSyncErrorLogs] = useState<SyncErrorLogEntry[]>(() =>
+    readSyncErrorLogs()
+  );
 
   // Storefront integration live status
   const [storefrontUser, setStorefrontUser] = useState<User | null>(null);
@@ -448,7 +510,51 @@ export function useOpticsStore() {
   const autoConvertedOrderIds = useRef<Set<string>>(new Set());
   const isFlushing = useRef(false);
 
+  const appendSyncErrorLog = useCallback(
+    (params: {
+      source: SyncErrorLogEntry['source'];
+      operationType: string;
+      path: string | null;
+      error: unknown;
+      rawJson?: string;
+    }) => {
+      const currentUser = auth.currentUser;
+      const classified = classifyFirestoreSyncError(
+        params.error,
+        currentUser?.emailVerified ?? null
+      );
+      const entry: SyncErrorLogEntry = {
+        id: `err_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        timestamp: Date.now(),
+        source: params.source,
+        operationType: params.operationType,
+        path: params.path,
+        code: classified.code,
+        message: classified.message,
+        diagnosis: classified.diagnosis,
+        authEmail: currentUser?.email ?? null,
+        authUid: currentUser?.uid ?? null,
+        emailVerified: currentUser ? currentUser.emailVerified : null,
+        rawJson: params.rawJson,
+      };
+      setSyncErrorLogs((prev) => [entry, ...prev].slice(0, 50));
+    },
+    []
+  );
+
+  const markSyncSuccess = useCallback(() => {
+    setSyncError(null);
+    setLastSuccessfulSyncAt(Date.now());
+  }, []);
+
   // Persist local mirror whenever collections/pendingOps/settings change
+  useEffect(() => {
+    writeSyncErrorLogs(syncErrorLogs);
+  }, [syncErrorLogs]);
+
+  useEffect(() => {
+    writeLastSyncAt(lastSuccessfulSyncAt);
+  }, [lastSuccessfulSyncAt]);
   useEffect(() => {
     writeLocalCustomers(customers);
   }, [customers]);
@@ -1155,9 +1261,17 @@ export function useOpticsStore() {
         );
       }
 
-      setSyncError(null);
+      markSyncSuccess();
     } catch (err) {
-      setSyncError(err instanceof Error ? err.message : 'تعذر المزامنة');
+      const msg = err instanceof Error ? err.message : 'تعذر المزامنة';
+      setSyncError(msg);
+      appendSyncErrorLog({
+        source: 'flush',
+        operationType: 'write',
+        path: 'batch-queue',
+        error: err,
+        rawJson: msg.startsWith('{') ? msg : undefined,
+      });
     } finally {
       isFlushing.current = false;
     }
@@ -1205,7 +1319,11 @@ export function useOpticsStore() {
       { includeMetadataChanges: true },
       (snapshot) => {
         setFirestorePendingWrites(snapshot.metadata.hasPendingWrites);
-        setSyncError(null);
+        if (!snapshot.metadata.fromCache) {
+          markSyncSuccess();
+        } else {
+          setSyncError(null);
+        }
 
         const serverList: CustomerRecord[] = [];
         const nextKnown = new Set<string>();
@@ -1273,6 +1391,12 @@ export function useOpticsStore() {
       },
       (err) => {
         setSyncError(err.message);
+        appendSyncErrorLog({
+          source: 'listener',
+          operationType: OperationType.LIST,
+          path: 'customers',
+          error: err,
+        });
         try {
           handleFirestoreError(err, OperationType.LIST, 'customers');
         } catch {
@@ -1303,6 +1427,12 @@ export function useOpticsStore() {
       },
       (err) => {
         setSyncError(err.message);
+        appendSyncErrorLog({
+          source: 'listener',
+          operationType: OperationType.GET,
+          path: `settings/${user.uid}`,
+          error: err,
+        });
         try {
           handleFirestoreError(err, OperationType.GET, `settings/${user.uid}`);
         } catch {
@@ -1381,6 +1511,12 @@ export function useOpticsStore() {
       },
       (err) => {
         setSyncError(err.message);
+        appendSyncErrorLog({
+          source: 'listener',
+          operationType: OperationType.LIST,
+          path: 'prices',
+          error: err,
+        });
         try {
           handleFirestoreError(err, OperationType.LIST, 'prices');
         } catch {
@@ -1462,6 +1598,12 @@ export function useOpticsStore() {
       },
       (err) => {
         setSyncError(err.message);
+        appendSyncErrorLog({
+          source: 'listener',
+          operationType: OperationType.LIST,
+          path: 'repairs',
+          error: err,
+        });
         try {
           handleFirestoreError(err, OperationType.LIST, 'repairs');
         } catch {
@@ -1543,6 +1685,12 @@ export function useOpticsStore() {
       },
       (err) => {
         setSyncError(err.message);
+        appendSyncErrorLog({
+          source: 'listener',
+          operationType: OperationType.LIST,
+          path: 'webProducts',
+          error: err,
+        });
         try {
           handleFirestoreError(err, OperationType.LIST, 'webProducts');
         } catch {
@@ -1624,6 +1772,12 @@ export function useOpticsStore() {
       },
       (err) => {
         setSyncError(err.message);
+        appendSyncErrorLog({
+          source: 'listener',
+          operationType: OperationType.LIST,
+          path: 'webOrders',
+          error: err,
+        });
         try {
           handleFirestoreError(err, OperationType.LIST, 'webOrders');
         } catch {
@@ -1640,7 +1794,7 @@ export function useOpticsStore() {
       unsubWebProducts();
       unsubWebOrders();
     };
-  }, [authReady, user]);
+  }, [authReady, user, appendSyncErrorLog, markSyncSuccess]);
 
   const queueOrSyncUpsert = useCallback(
     (record: CustomerRecord) => {
@@ -1877,12 +2031,21 @@ export function useOpticsStore() {
               createdAt: serverTimestamp(),
             });
           }
+          markSyncSuccess();
         } catch (err) {
+          const msg = err instanceof Error ? err.message : 'تعذر حفظ الإعدادات سحابياً';
+          setSyncError(msg);
+          appendSyncErrorLog({
+            source: 'settings',
+            operationType: OperationType.WRITE,
+            path: `settings/${user.uid}`,
+            error: err,
+          });
           handleFirestoreError(err, OperationType.WRITE, `settings/${user.uid}`);
         }
       }
     },
-    [settings, user]
+    [settings, user, appendSyncErrorLog, markSyncSuccess]
   );
 
   const queueOrSyncPriceUpsert = useCallback(
@@ -2800,12 +2963,138 @@ export function useOpticsStore() {
     setStorefrontUser(null);
   }, []);
 
-  const totalPendingCount =
-    pendingOps.length +
-    pendingPriceOps.length +
-    pendingRepairOps.length +
-    pendingWebProductOps.length +
-    pendingWebOrderOps.length;
+  const checkCloudConnection = useCallback(async (): Promise<FirestoreConnectionCheck> => {
+    setConnectionCheck((prev) => ({ ...prev, status: 'checking' }));
+    const res = await testConnection();
+    const next: FirestoreConnectionCheck = {
+      status: res.status,
+      checkedAt: res.checkedAt,
+      latencyMs: res.latencyMs,
+      message: res.message,
+    };
+    setConnectionCheck(next);
+    if (res.status === 'connected') {
+      markSyncSuccess();
+    } else if (res.status === 'error') {
+      appendSyncErrorLog({
+        source: 'connection',
+        operationType: OperationType.GET,
+        path: 'test/connection',
+        error: new Error(res.message),
+      });
+    }
+    return next;
+  }, [appendSyncErrorLog, markSyncSuccess]);
+
+  useEffect(() => {
+    if (isOnline) {
+      void checkCloudConnection();
+    }
+  }, [isOnline, checkCloudConnection]);
+
+  const manualSync = useCallback(async () => {
+    await checkCloudConnection();
+    await flushPendingOps();
+  }, [checkCloudConnection, flushPendingOps]);
+
+  const clearSyncErrorLogs = useCallback(() => {
+    setSyncErrorLogs([]);
+    setSyncError(null);
+  }, []);
+
+  const removePendingSyncOp = useCallback(
+    (collectionName: SyncCollectionKey, opId: string) => {
+      switch (collectionName) {
+        case 'customers':
+          setPendingOps((prev) => prev.filter((op) => op.id !== opId));
+          break;
+        case 'prices':
+          setPendingPriceOps((prev) => prev.filter((op) => op.id !== opId));
+          break;
+        case 'repairs':
+          setPendingRepairOps((prev) => prev.filter((op) => op.id !== opId));
+          break;
+        case 'webProducts':
+          setPendingWebProductOps((prev) => prev.filter((op) => op.id !== opId));
+          break;
+        case 'webOrders':
+          setPendingWebOrderOps((prev) => prev.filter((op) => op.id !== opId));
+          break;
+      }
+    },
+    []
+  );
+
+  const pendingSyncBreakdown = useMemo(() => {
+    const counts: Record<SyncCollectionKey, number> = {
+      customers: pendingOps.length,
+      prices: pendingPriceOps.length,
+      repairs: pendingRepairOps.length,
+      webProducts: pendingWebProductOps.length,
+      webOrders: pendingWebOrderOps.length,
+    };
+    const items: PendingSyncSummaryItem[] = [
+      ...pendingOps.map((op) => ({
+        id: op.id,
+        collection: 'customers' as const,
+        type: op.type,
+        docId: op.customerId,
+        label: op.record?.name || op.customerId,
+        queuedAt: op.queuedAt,
+      })),
+      ...pendingPriceOps.map((op) => ({
+        id: op.id,
+        collection: 'prices' as const,
+        type: op.type,
+        docId: op.priceId,
+        label: op.item?.name || op.priceId,
+        queuedAt: op.queuedAt,
+      })),
+      ...pendingRepairOps.map((op) => ({
+        id: op.id,
+        collection: 'repairs' as const,
+        type: op.type,
+        docId: op.repairId,
+        label: op.record?.name || op.repairId,
+        queuedAt: op.queuedAt,
+      })),
+      ...pendingWebProductOps.map((op) => ({
+        id: op.id,
+        collection: 'webProducts' as const,
+        type: op.type,
+        docId: op.productId,
+        label: op.product?.name || op.productId,
+        queuedAt: op.queuedAt,
+      })),
+      ...pendingWebOrderOps.map((op) => ({
+        id: op.id,
+        collection: 'webOrders' as const,
+        type: op.type,
+        docId: op.orderId,
+        label: op.order?.customerName || op.order?.orderCode || op.orderId,
+        queuedAt: op.queuedAt,
+      })),
+    ].sort((a, b) => b.queuedAt - a.queuedAt);
+
+    return {
+      total:
+        counts.customers +
+        counts.prices +
+        counts.repairs +
+        counts.webProducts +
+        counts.webOrders,
+      counts,
+      items,
+    };
+  }, [
+    pendingOps,
+    pendingPriceOps,
+    pendingRepairOps,
+    pendingWebProductOps,
+    pendingWebOrderOps,
+  ]);
+
+  const totalPendingCount = pendingSyncBreakdown.total;
 
   const syncState: SyncState = useMemo(() => {
     if (syncError) return 'error';
@@ -2825,6 +3114,10 @@ export function useOpticsStore() {
     syncError,
     pendingCount: totalPendingCount,
     firestorePendingWrites,
+    lastSuccessfulSyncAt,
+    connectionCheck,
+    pendingSyncBreakdown,
+    syncErrorLogs,
     customers,
     priceItems,
     repairs,
@@ -2863,5 +3156,9 @@ export function useOpticsStore() {
     pullOrdersFromStorefrontNow,
     updateSettings,
     flushPendingOps,
+    manualSync,
+    checkCloudConnection,
+    clearSyncErrorLogs,
+    removePendingSyncOp,
   };
 }

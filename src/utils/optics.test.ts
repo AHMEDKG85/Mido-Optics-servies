@@ -20,6 +20,7 @@ import {
   calculateRemaining,
   calculateRepairStats,
   checkEyeLensAvailability,
+  classifyFirestoreSyncError,
   collectPickupReminders,
   filterArchivedOrders,
   filterPriceItems,
@@ -28,6 +29,7 @@ import {
   filterWebProducts,
   formatEgyptianWhatsAppPhone,
   formatFirebaseAuthError,
+  formatSyncRelativeAge,
   getPickupUrgency,
   inferExpectedPolarity,
   mapWebOrderToCustomerInput,
@@ -960,6 +962,39 @@ test('normalizeWebOrder, filterWebOrders, and mapWebOrderToCustomerInput preserv
   assert.equal(filterWebOrders([normalized, secondOrder], 'all', 'نهى')[0]?.orderCode, 'MDO-2046');
   assert.equal(filterWebOrders([normalized, secondOrder], 'all', '')[0]?.orderCode, 'MDO-2046');
 });
+
+test('formatSyncRelativeAge formats Arabic relative sync timestamps across seconds, minutes, hours, and days', () => {
+  const now = 1_764_000_000_000;
+  assert.equal(formatSyncRelativeAge(0, now), 'غير معروف');
+  assert.equal(formatSyncRelativeAge(now - 5_000, now), 'الآن');
+  assert.equal(formatSyncRelativeAge(now - 30_000, now), 'منذ 30 ثانية');
+  assert.equal(formatSyncRelativeAge(now - 60_000, now), 'منذ دقيقة');
+  assert.equal(formatSyncRelativeAge(now - 5 * 60_000, now), 'منذ 5 دقائق');
+  assert.equal(formatSyncRelativeAge(now - 3_600_000, now), 'منذ ساعة');
+  assert.equal(formatSyncRelativeAge(now - 2 * 86_400_000, now), 'منذ يومين');
+});
+
+test('classifyFirestoreSyncError identifies unverified email, permission-denied, offline, and invalid-argument failures', () => {
+  const unverified = classifyFirestoreSyncError({ code: 'permission-denied', message: 'Missing permissions' }, false);
+  assert.equal(unverified.code, 'permission-denied');
+  assert.match(unverified.diagnosis, /emailVerified = false/);
+
+  const denied = classifyFirestoreSyncError(
+    new Error(JSON.stringify({ error: 'Missing or insufficient permissions.' })),
+    true
+  );
+  assert.equal(denied.code, 'permission-denied');
+  assert.match(denied.diagnosis, /Firestore Rules/);
+
+  const offline = classifyFirestoreSyncError({ message: 'Failed to get document because the client is offline.' }, true);
+  assert.equal(offline.code, 'unavailable');
+  assert.match(offline.diagnosis, /محلياً/);
+
+  const tooLarge = classifyFirestoreSyncError({ code: 'invalid-argument', message: 'exceeds the maximum size' }, true);
+  assert.equal(tooLarge.code, 'invalid-argument');
+  assert.match(tooLarge.diagnosis, /حجم الصورة/);
+});
+
 
 
 

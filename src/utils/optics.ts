@@ -2252,6 +2252,94 @@ export function mapWebOrderToCustomerInput(order: WebOrder): {
   };
 }
 
+export function formatSyncRelativeAge(timestampMs: number, nowMs = Date.now()): string {
+  if (!Number.isFinite(timestampMs) || timestampMs <= 0) return 'غير معروف';
+  const diffSec = Math.max(0, Math.floor((nowMs - timestampMs) / 1000));
+  if (diffSec < 10) return 'الآن';
+  if (diffSec < 60) return `منذ ${diffSec} ثانية`;
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) {
+    if (diffMin === 1) return 'منذ دقيقة';
+    if (diffMin === 2) return 'منذ دقيقتين';
+    return `منذ ${diffMin} دقائق`;
+  }
+  const diffHours = Math.floor(diffMin / 60);
+  if (diffHours < 24) {
+    if (diffHours === 1) return 'منذ ساعة';
+    if (diffHours === 2) return 'منذ ساعتين';
+    return `منذ ${diffHours} ساعات`;
+  }
+  const diffDays = Math.floor(diffHours / 24);
+  if (diffDays === 1) return 'منذ يوم';
+  if (diffDays === 2) return 'منذ يومين';
+  return `منذ ${diffDays} أيام`;
+}
+
+export function classifyFirestoreSyncError(error: unknown, emailVerified?: boolean | null): {
+  code: string;
+  message: string;
+  diagnosis: string;
+} {
+  const errObj =
+    error && typeof error === 'object' ? (error as { code?: unknown; message?: unknown }) : {};
+  let rawCode = typeof errObj.code === 'string' ? errObj.code : '';
+  let rawMessage =
+    error instanceof Error
+      ? error.message
+      : typeof errObj.message === 'string'
+      ? errObj.message
+      : String(error || 'Unknown Firestore error');
+
+  if (rawMessage.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(rawMessage) as { error?: string };
+      if (typeof parsed.error === 'string' && parsed.error) {
+        rawMessage = parsed.error;
+      }
+    } catch {
+      // Keep original string if JSON parse fails
+    }
+  }
+
+  const lower = `${rawCode} ${rawMessage}`.toLowerCase();
+
+  if (!rawCode) {
+    if (lower.includes('permission-denied') || lower.includes('insufficient permissions')) {
+      rawCode = 'permission-denied';
+    } else if (lower.includes('unauthenticated')) {
+      rawCode = 'unauthenticated';
+    } else if (lower.includes('offline') || lower.includes('unavailable')) {
+      rawCode = 'unavailable';
+    } else if (lower.includes('failed-precondition') || lower.includes('requires an index')) {
+      rawCode = 'failed-precondition';
+    } else if (lower.includes('invalid-argument') || lower.includes('exceeds the maximum')) {
+      rawCode = 'invalid-argument';
+    }
+  }
+
+  let diagnosis = 'حدث خطأ غير متوقع أثناء المزامنة مع السحابة — راجع الرسالة التقنية أو افحص الاتصال.';
+  if (emailVerified === false) {
+    diagnosis = 'البريد الإلكتروني للحساب غير مُفعّل (emailVerified = false)، وقواعد الأمان ترفض القراءة والكتابة.';
+  } else if (rawCode === 'permission-denied') {
+    diagnosis = 'تم رفض الوصول من قواعد الأمان (Firestore Rules) — تأكد من تسجيل الدخول بنفس حساب المالك المُفعّل وصلاحية المسار.';
+  } else if (rawCode === 'unauthenticated') {
+    diagnosis = 'الحساب غير مسجل دخول حالياً — سجّل الدخول بـ Google لتنفيذ العمليات السحابية.';
+  } else if (rawCode === 'unavailable' || lower.includes('offline')) {
+    diagnosis = 'تعذر الوصول إلى خادم Firestore (انقطاع إنترنت مؤقت أو حظر شبكة) — البيانات محفوظة محلياً وستتم إعادة المحاولة.';
+  } else if (rawCode === 'failed-precondition') {
+    diagnosis = 'الاستعلام يتطلب فهرساً مركباً أو شرطاً مسبقاً في قاعدة البيانات.';
+  } else if (rawCode === 'invalid-argument') {
+    diagnosis = 'البيانات المرسلة غير صالحة أو تتجاوز الحد الأقصى لحجم المستند (تأكد من حجم الصورة).';
+  }
+
+  return {
+    code: rawCode || 'firestore/error',
+    message: rawMessage.slice(0, 600),
+    diagnosis,
+  };
+}
+
+
 
 
 

@@ -273,11 +273,50 @@ export type NavPage =
   | 'archive'
   | 'prices'
   | 'stats'
+  | 'sync-status'
   | 'web-control';
 
 export type AppPage = NavPage | 'track' | 'rtrack';
 
 export type SyncState = 'synced' | 'syncing' | 'offline' | 'local-only' | 'error';
+
+export type SyncCollectionKey =
+  | 'customers'
+  | 'prices'
+  | 'repairs'
+  | 'webProducts'
+  | 'webOrders';
+
+export interface FirestoreConnectionCheck {
+  status: 'unknown' | 'checking' | 'connected' | 'offline' | 'error';
+  checkedAt?: number | null;
+  latencyMs?: number | null;
+  message?: string;
+}
+
+export interface PendingSyncSummaryItem {
+  id: string;
+  collection: SyncCollectionKey;
+  type: 'upsert' | 'delete';
+  docId: string;
+  label: string;
+  queuedAt: number;
+}
+
+export interface SyncErrorLogEntry {
+  id: string;
+  timestamp: number;
+  source: 'flush' | 'firestore' | 'listener' | 'settings' | 'connection' | 'storefront';
+  operationType: string;
+  path: string | null;
+  code: string;
+  message: string;
+  diagnosis: string;
+  authEmail?: string | null;
+  authUid?: string | null;
+  emailVerified?: boolean | null;
+  rawJson?: string;
+}
 
 export const ORDER_STAGES = [
   'تم استلام الطلب',
