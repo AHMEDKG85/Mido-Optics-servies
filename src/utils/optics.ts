@@ -340,6 +340,10 @@ export function sanitizeAddPower(raw: unknown): string {
   return String(raw ?? '').trim().slice(0, 16);
 }
 
+export function sanitizeIpd(raw: unknown): string {
+  return String(raw ?? '').trim().slice(0, 16);
+}
+
 export function normalizeUsageType(raw: unknown): UsageType {
   if (raw === 'distance' || raw === 'reading') {
     return raw;
@@ -382,6 +386,7 @@ export function normalizeCustomerRecord(raw: unknown): CustomerRecord | null {
     r: sanitizeEyeTuple(obj.r),
     l: sanitizeEyeTuple(obj.l),
     add: sanitizeAddPower(obj.add),
+    ipd: sanitizeIpd(obj.ipd),
     usageType: normalizeUsageType(obj.usageType),
     status: statusNum,
     hist,
@@ -1146,11 +1151,18 @@ export function buildReceiptShareSummary(params: {
     const invoiceNumber = `INV-${customer.id.slice(-8).toUpperCase()}`;
     const rest = calculateRemaining(customer.total, customer.paid);
     const details = [customer.frame, customer.lens].filter(Boolean).join(' · ');
+    const rxExtras = [
+      customer.add ? `ADD: ${customer.add}` : '',
+      customer.ipd ? `IPD: ${customer.ipd}` : '',
+    ]
+      .filter(Boolean)
+      .join(' | ');
     return [
       `فاتورة من ${shopName} (${invoiceNumber})`,
       `العميل: ${customer.name}`,
       customer.usageType ? `الاستخدام: ${USAGE_TYPE_LABELS[customer.usageType]}` : '',
       details ? `الطلب: ${details}` : '',
+      rxExtras ? `مقاسات إضافية: ${rxExtras}` : '',
       `الإجمالي: ${customer.total} جنيه | المدفوع: ${customer.paid} جنيه | المتبقي: ${
         rest > 0 ? `${rest} جنيه` : 'خالص'
       }`,
@@ -2193,6 +2205,7 @@ export function mapWebOrderToCustomerInput(order: WebOrder): {
   r: [string, string, string];
   l: [string, string, string];
   add: string;
+  ipd: string;
   usageType: UsageType;
   pickupDate: string;
 } {
@@ -2220,6 +2233,7 @@ export function mapWebOrderToCustomerInput(order: WebOrder): {
     ? [rx.os.sph || '-', rx.os.cyl || '-', rx.os.axis || '-']
     : ['-', '-', '-'];
   const add = sanitizeAddPower(rx?.os.add || rx?.od.add || '');
+  const ipd = sanitizeIpd(rx?.ipd || '');
 
   const photo =
     order.items
@@ -2239,6 +2253,7 @@ export function mapWebOrderToCustomerInput(order: WebOrder): {
     r,
     l,
     add,
+    ipd,
     usageType: add ? 'reading' : '',
     pickupDate: '',
   };

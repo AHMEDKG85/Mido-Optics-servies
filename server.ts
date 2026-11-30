@@ -3,13 +3,34 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import express from 'express';
-import type { Request, Response } from 'express';
+import type { NextFunction, Request, Response } from 'express';
 import 'dotenv/config';
 
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
 const DATA_DIR = path.resolve(process.cwd(), '.data');
 const WEBHOOK_ORDERS_FILE = path.resolve(DATA_DIR, 'webhook-orders.json');
+const WEBHOOK_DELETED_CODES_FILE = path.resolve(DATA_DIR, 'deleted-web-order-codes.json');
+const STOREFRONT_CATALOG_FILE = path.resolve(DATA_DIR, 'storefront-catalog.json');
+const STOREFRONT_PROJECT_ID = 'gen-lang-client-0748882445';
+const STOREFRONT_DATABASE_ID = 'ai-studio-midooptics-b2b8b67a-82b2-4742-970e-5fe3b0f6abca';
+const STOREFRONT_PRIMARY_ADMIN_EMAILS = new Set([
+  'a3972098@gmail.com',
+  'ah429034@gmail.com',
+  'ahmeddres66@gmail.com',
+  'm64152228@gmail.com',
+]);
+const STOREFRONT_ALLOWED_HOSTS = new Set([
+  'mido-web-site.vercel.app',
+  ...String(process.env.MIDO_STOREFRONT_ALLOWED_HOSTS || '')
+    .split(',')
+    .map((host) => host.trim().toLowerCase())
+    .filter(Boolean),
+]);
+
+let firebaseSigningCertificates: Record<string, string> = {};
+let firebaseSigningCertificatesExpireAt = 0;
+const verifiedStorefrontAdmins = new Map<string, number>();
 
 interface IncomingOrderRecord {
   id: string;
@@ -66,13 +87,129 @@ function writePersistedOrders(orders: IncomingOrderRecord[]): void {
   }
 }
 
+function readDeletedOrderCodes(): string[] {
+  try {
+    if (!fs.existsSync(WEBHOOK_DELETED_CODES_FILE)) return [];
+    const parsed = JSON.parse(fs.readFileSync(WEBHOOK_DELETED_CODES_FILE, 'utf8'));
+    return Array.isArray(parsed)
+      ? Array.from(new Set(parsed.map((code) => String(code || '').trim().toUpperCase()).filter(Boolean)))
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeDeletedOrderCodes(codes: Set<string>): void {
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(
+      WEBHOOK_DELETED_CODES_FILE,
+      JSON.stringify(Array.from(codes), null, 2),
+      'utf8'
+    );
+  } catch {
+    // Keep the in-memory tombstones active when the filesystem is read-only.
+  }
+}
+
+interface LocalCatalogProduct {
+  id: string;
+  name: string;
+  category: 'medical_glasses' | 'sunglasses' | 'lenses' | 'contact_lenses' | 'accessories';
+  price: number;
+  brand?: string;
+  discountPrice?: number;
+  featured?: boolean;
+  newArrival?: boolean;
+  colors: string[];
+  available: boolean;
+  notes: string;
+  photo: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+function normalizeLocalCatalogProduct(raw: unknown): LocalCatalogProduct | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const name = String(obj.name ?? '').trim().slice(0, 120);
+  if (!name) return null;
+  const rawCategory = String(obj.category ?? 'medical_glasses');
+  const category: LocalCatalogProduct['category'] =
+    rawCategory === 'sunglasses' ||
+    rawCategory === 'lenses' ||
+    rawCategory === 'contact_lenses' ||
+    rawCategory === 'accessories'
+      ? rawCategory
+      : 'medical_glasses';
+  const rawId = String(obj.id ?? '').trim().replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 64);
+  const id = rawId || `wp_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
+  const price = clampNum(obj.price, 0);
+  const discountRaw = Number(obj.discountPrice);
+  const discountPrice = Number.isFinite(discountRaw) && discountRaw > 0 && discountRaw < price ? discountRaw : undefined;
+  const rawColors = Array.isArray(obj.colors) ? obj.colors : [];
+  const colors = Array.from(
+    new Set(rawColors.map((c) => String(c ?? '').trim().slice(0, 40)).filter(Boolean))
+  ).slice(0, 15);
+  const photoRaw = String(obj.photo ?? '').trim();
+  const photo =
+    (photoRaw.startsWith('data:image/') && photoRaw.length <= 350_000) ||
+    (/^https?:\/\//i.test(photoRaw) && photoRaw.length <= 1500) ||
+    (photoRaw.startsWith('/') && !photoRaw.startsWith('//') && photoRaw.length <= 500)
+      ? photoRaw
+      : '';
+  const createdAtMs = typeof obj.createdAtMs === 'number' && Number.isFinite(obj.createdAtMs) ? Math.trunc(obj.createdAtMs) : Date.now();
+  const updatedAtMs = typeof obj.updatedAtMs === 'number' && Number.isFinite(obj.updatedAtMs) ? Math.trunc(obj.updatedAtMs) : createdAtMs;
+
+  return {
+    id,
+    name,
+    category,
+    price,
+    ...(typeof obj.brand === 'string' && obj.brand.trim() ? { brand: obj.brand.trim().slice(0, 100) } : {}),
+    ...(discountPrice !== undefined ? { discountPrice } : {}),
+    featured: obj.featured === true,
+    newArrival: obj.newArrival === true,
+    colors: colors.length > 0 ? colors : ['أساسي'],
+    available: typeof obj.available === 'boolean' ? obj.available : true,
+    notes: String(obj.notes ?? '').trim().slice(0, 240),
+    photo,
+    createdAtMs,
+    updatedAtMs,
+  };
+}
+
+function readPersistedCatalog(): LocalCatalogProduct[] {
+  try {
+    if (!fs.existsSync(STOREFRONT_CATALOG_FILE)) return [];
+    const parsed = JSON.parse(fs.readFileSync(STOREFRONT_CATALOG_FILE, 'utf8'));
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .map(normalizeLocalCatalogProduct)
+      .filter((item): item is LocalCatalogProduct => item !== null)
+      .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+  } catch {
+    return [];
+  }
+}
+
+function writePersistedCatalog(items: LocalCatalogProduct[]): void {
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(STOREFRONT_CATALOG_FILE, JSON.stringify(items.slice(0, 500), null, 2), 'utf8');
+  } catch {
+    // Keep serving in-memory even if filesystem is read-only
+  }
+}
+
 let webhookOrders: IncomingOrderRecord[] = readPersistedOrders();
+let deletedWebhookOrderCodes = new Set(readDeletedOrderCodes());
+let localCatalogProducts: LocalCatalogProduct[] = readPersistedCatalog();
 
 function verifyIncomingSecret(req: Request): boolean {
   const expected = String(process.env.MIDO_SYNC_SECRET || '').trim();
   if (!expected) {
-    // Preview mode when no shared secret is configured yet
-    return true;
+    return !IS_PROD;
   }
   const headerSecret = String(req.headers['x-mido-sync-secret'] || '').trim();
   const authHeader = String(req.headers.authorization || '').trim();
@@ -85,6 +222,96 @@ function verifyIncomingSecret(req: Request): boolean {
   const b = Buffer.from(expected, 'utf8');
   if (a.length !== b.length) return false;
   return crypto.timingSafeEqual(a, b);
+}
+
+async function getFirebaseSigningCertificates(): Promise<Record<string, string>> {
+  if (Date.now() < firebaseSigningCertificatesExpireAt && Object.keys(firebaseSigningCertificates).length > 0) {
+    return firebaseSigningCertificates;
+  }
+  const response = await fetch('https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com');
+  if (!response.ok) throw new Error('Firebase signing certificates are unavailable');
+  const certificates = (await response.json()) as Record<string, string>;
+  const maxAge = Number(/max-age=(\d+)/i.exec(response.headers.get('cache-control') || '')?.[1] || 3600);
+  firebaseSigningCertificates = certificates;
+  firebaseSigningCertificatesExpireAt = Date.now() + Math.max(60, Math.min(maxAge, 3600)) * 1000;
+  return certificates;
+}
+
+async function verifyStorefrontAdminToken(rawToken: string): Promise<boolean> {
+  try {
+    const parts = rawToken.split('.');
+    if (parts.length !== 3 || rawToken.length > 10000) return false;
+    const header = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8')) as {
+      alg?: string;
+      kid?: string;
+    };
+    const claims = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as {
+      aud?: string;
+      iss?: string;
+      sub?: string;
+      email?: string;
+      email_verified?: boolean;
+      exp?: number;
+      iat?: number;
+    };
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    if (
+      header.alg !== 'RS256' || !header.kid ||
+      claims.aud !== STOREFRONT_PROJECT_ID ||
+      claims.iss !== `https://securetoken.google.com/${STOREFRONT_PROJECT_ID}` ||
+      !claims.sub || claims.sub.length > 128 ||
+      claims.email_verified !== true || !claims.email ||
+      !claims.exp || claims.exp <= nowSeconds ||
+      !claims.iat || claims.iat > nowSeconds + 60
+    ) return false;
+
+    const certificates = await getFirebaseSigningCertificates();
+    const certificate = certificates[header.kid];
+    if (!certificate) return false;
+    const verifier = crypto.createVerify('RSA-SHA256');
+    verifier.update(`${parts[0]}.${parts[1]}`);
+    verifier.end();
+    if (!verifier.verify(certificate, Buffer.from(parts[2], 'base64url'))) return false;
+
+    const uid = claims.sub;
+    const email = claims.email.trim().toLowerCase();
+    const cachedUntil = verifiedStorefrontAdmins.get(uid) || 0;
+    if (cachedUntil > Date.now()) return true;
+    if (STOREFRONT_PRIMARY_ADMIN_EMAILS.has(email)) {
+      verifiedStorefrontAdmins.set(uid, Date.now() + 5 * 60 * 1000);
+      return true;
+    }
+
+    const adminUrl = `https://firestore.googleapis.com/v1/projects/${STOREFRONT_PROJECT_ID}/databases/${STOREFRONT_DATABASE_ID}/documents/admins/${encodeURIComponent(uid)}`;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 5000);
+    const adminDoc = await fetch(adminUrl, {
+      headers: { Authorization: `Bearer ${rawToken}` },
+      signal: controller.signal,
+    });
+    clearTimeout(timeout);
+    if (!adminDoc.ok) return false;
+    verifiedStorefrontAdmins.set(uid, Date.now() + 5 * 60 * 1000);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function requireStorefrontAdmin(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  const authorization = String(req.headers.authorization || '').trim();
+  const idToken = authorization.toLowerCase().startsWith('bearer ')
+    ? authorization.slice(7).trim()
+    : '';
+  if (!idToken || !(await verifyStorefrontAdminToken(idToken))) {
+    res.status(401).json({ ok: false, error: 'يلزم تسجيل الدخول بحساب إدارة المتجر الموثق.' });
+    return;
+  }
+  next();
 }
 
 function isDisallowedHost(hostname: string): boolean {
@@ -150,7 +377,7 @@ async function startServer() {
   const app = express();
   const httpServer = http.createServer(app);
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '1mb' }));
+  app.use(express.json({ limit: '4mb' }));
 
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({
@@ -179,6 +406,11 @@ async function startServer() {
       return;
     }
 
+    if (deletedWebhookOrderCodes.has(record.orderCode.toUpperCase())) {
+      res.status(410).json({ ok: false, error: 'هذا الطلب حُذف مسبقاً ولن تتم إعادة استيراده.' });
+      return;
+    }
+
     webhookOrders = [
       record,
       ...webhookOrders.filter((item) => item.id !== record.id && item.orderCode !== record.orderCode),
@@ -196,16 +428,181 @@ async function startServer() {
   app.post('/api/webhook/storefront-order', handleWebhookOrder);
   app.post('/api/external/orders', handleWebhookOrder);
 
+  app.get('/api/storefront/local-catalog', (_req: Request, res: Response) => {
+    res.json({
+      ok: true,
+      products: localCatalogProducts,
+    });
+  });
+
+  app.post('/api/storefront/local-catalog', (req: Request, res: Response) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    if (Array.isArray(body.products)) {
+      const merged = new Map<string, LocalCatalogProduct>(
+        localCatalogProducts.map((item) => [item.id, item])
+      );
+      for (const raw of body.products) {
+        const normalized = normalizeLocalCatalogProduct(raw);
+        if (!normalized) continue;
+        const prev = merged.get(normalized.id);
+        if (!prev || normalized.updatedAtMs >= prev.updatedAtMs) {
+          merged.set(normalized.id, normalized);
+        }
+      }
+      localCatalogProducts = Array.from(merged.values()).sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+      writePersistedCatalog(localCatalogProducts);
+      res.json({ ok: true, products: localCatalogProducts });
+      return;
+    }
+
+    const candidate = 'product' in body ? body.product : body;
+    const normalized = normalizeLocalCatalogProduct(candidate);
+    if (!normalized) {
+      res.status(400).json({ ok: false, error: 'اسم المنتج مطلوب لإضافته إلى المتجر.' });
+      return;
+    }
+    localCatalogProducts = [
+      normalized,
+      ...localCatalogProducts.filter((item) => item.id !== normalized.id),
+    ].sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+    writePersistedCatalog(localCatalogProducts);
+    res.status(201).json({ ok: true, product: normalized, products: localCatalogProducts });
+  });
+
+  app.delete('/api/storefront/local-catalog/:id', (req: Request, res: Response) => {
+    const id = String(req.params.id || '').trim();
+    localCatalogProducts = localCatalogProducts.filter((item) => item.id !== id);
+    writePersistedCatalog(localCatalogProducts);
+    res.json({ ok: true, products: localCatalogProducts });
+  });
+
+  // Direct customer checkout endpoint for /shop storefront -> lands immediately in #web-orders & #orders
+  app.post('/api/shop/orders', (req: Request, res: Response) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const customerName = String(body.customerName ?? body.name ?? '').trim().slice(0, 120);
+    const customerPhone = String(body.customerPhone ?? body.phone ?? '').trim().slice(0, 30);
+    if (customerName.length < 2) {
+      res.status(400).json({ ok: false, error: 'أدخل اسم العميل لإتمام الطلب.' });
+      return;
+    }
+    if (customerPhone.length < 7) {
+      res.status(400).json({ ok: false, error: 'أدخل رقم هاتف صحيحاً للتواصل.' });
+      return;
+    }
+    const rawItems = Array.isArray(body.items) ? body.items.slice(0, 50) : [];
+    if (rawItems.length === 0) {
+      res.status(400).json({ ok: false, error: 'حقيبة التسوق فارغة.' });
+      return;
+    }
+
+    const normalizedItems = rawItems.map((raw, index) => {
+      const item = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+      const quantity = Math.max(1, Math.min(99, Math.trunc(Number(item.quantity) || 1)));
+      const unitPrice = clampNum(item.unitPrice ?? item.framePrice ?? 0);
+      const lineTotal = Math.round(unitPrice * quantity * 100) / 100;
+      return {
+        id: String(item.id ?? index + 1),
+        productId: String(item.productId ?? ''),
+        productName: String(item.productName || item.name || 'منتج').trim().slice(0, 140),
+        colorName: String(item.colorName || '').trim().slice(0, 60),
+        colorHex: String(item.colorHex || '#c9a24b').trim().slice(0, 20),
+        imageUrl: String(item.imageUrl || '').trim().slice(0, 350_000),
+        framePrice: unitPrice,
+        lensPrice: clampNum(item.lensPrice ?? 0),
+        unitPrice,
+        lineTotal,
+        quantity,
+      };
+    });
+
+    const computedSubtotal = normalizedItems.reduce((sum, item) => sum + item.lineTotal, 0);
+    const total = body.total !== undefined ? clampNum(body.total, computedSubtotal) : computedSubtotal;
+    const depositAmount = Math.round(total * 0.3);
+    const balanceAmount = Math.max(0, Math.round((total - depositAmount) * 100) / 100);
+    const orderCode =
+      String(body.orderCode || '').trim().slice(0, 64) ||
+      `MDO-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+    const invoiceNumber =
+      String(body.invoiceNumber || '').trim().slice(0, 64) ||
+      `INV-${orderCode.replace(/^MDO-/, '')}`;
+    const now = Date.now();
+    const paymentMethod = String(body.paymentMethod || 'cash_on_delivery').trim().slice(0, 40);
+
+    const record: IncomingOrderRecord = {
+      id: cleanOrderId(orderCode),
+      orderCode,
+      invoiceNumber,
+      orderType: 'standard',
+      customerName,
+      customerPhone,
+      customerAddress: String(body.customerAddress || '').trim().slice(0, 240),
+      notes: [
+        String(body.notes || '').trim(),
+        paymentMethod ? `طريقة الدفع: ${paymentMethod}` : '',
+      ]
+        .filter(Boolean)
+        .join(' | ')
+        .slice(0, 400),
+      items: normalizedItems,
+      prescription: null,
+      frameSubtotal: computedSubtotal,
+      lensSubtotal: 0,
+      total,
+      status: 'pending',
+      source: 'webhook',
+      createdAtMs: now,
+      updatedAtMs: now,
+    };
+
+    deletedWebhookOrderCodes.delete(orderCode.toUpperCase());
+    webhookOrders = [
+      record,
+      ...webhookOrders.filter((item) => item.id !== record.id && item.orderCode !== record.orderCode),
+    ].slice(0, 200);
+    writePersistedOrders(webhookOrders);
+
+    res.status(201).json({
+      ok: true,
+      order: {
+        id: record.id,
+        orderCode: record.orderCode,
+        invoiceNumber: record.invoiceNumber,
+        customerName: record.customerName,
+        customerPhone: record.customerPhone,
+        items: normalizedItems.map((it) => ({
+          productName: it.productName,
+          colorName: it.colorName,
+          colorHex: it.colorHex,
+          imageUrl: it.imageUrl,
+          quantity: it.quantity,
+          unitPrice: it.unitPrice,
+          lineTotal: it.lineTotal,
+        })),
+        subtotal: computedSubtotal,
+        total,
+        depositAmount,
+        balanceAmount,
+        status: 'new',
+        paymentStatus: paymentMethod === 'cash_on_delivery' ? 'awaiting_deposit' : 'awaiting_deposit',
+        paymentMethod,
+        createdAtMs: now,
+      },
+    });
+  });
+
   app.get('/api/storefront/webhook-orders', (_req: Request, res: Response) => {
     res.json({
       ok: true,
       webhookSecretConfigured: Boolean(String(process.env.MIDO_SYNC_SECRET || '').trim()),
-      orders: webhookOrders,
+      orders: webhookOrders.filter((item) => !deletedWebhookOrderCodes.has(item.orderCode.toUpperCase())),
     });
   });
 
   app.delete('/api/storefront/webhook-orders/:id', (req: Request, res: Response) => {
     const id = String(req.params.id || '').trim();
+    const removed = webhookOrders.filter((item) => item.id === id || item.orderCode === id);
+    for (const item of removed) deletedWebhookOrderCodes.add(item.orderCode.toUpperCase());
+    writeDeletedOrderCodes(deletedWebhookOrderCodes);
     webhookOrders = webhookOrders.filter((item) => item.id !== id && item.orderCode !== id);
     writePersistedOrders(webhookOrders);
     res.json({ ok: true });
@@ -238,7 +635,15 @@ async function startServer() {
         res.status(400).json({ ok: false, error: 'Target host is not permitted' });
         return;
       }
+      if (!STOREFRONT_ALLOWED_HOSTS.has(base.hostname.toLowerCase())) {
+        res.status(400).json({ ok: false, error: 'Storefront host is not on the allowlist' });
+        return;
+      }
       targetUrl = new URL(rawPath, base.origin);
+      if (targetUrl.origin !== base.origin || !targetUrl.pathname.startsWith('/api/external/')) {
+        res.status(400).json({ ok: false, error: 'Proxy only allows /api/external/* endpoints' });
+        return;
+      }
     } catch {
       res.status(400).json({ ok: false, error: 'Invalid websiteUrl or endpoint path' });
       return;
@@ -259,16 +664,17 @@ async function startServer() {
       const upstream = await fetch(targetUrl.toString(), {
         method: rawMethod,
         headers,
+        redirect: 'manual',
         body:
           rawMethod === 'GET' || rawMethod === 'DELETE'
             ? undefined
             : JSON.stringify(body.payload ?? {}),
         signal: controller.signal,
       });
-      clearTimeout(timer);
 
       const contentType = upstream.headers.get('content-type') || '';
       const text = await upstream.text();
+      clearTimeout(timer);
       let parsed: unknown = null;
       if (contentType.includes('application/json')) {
         try {

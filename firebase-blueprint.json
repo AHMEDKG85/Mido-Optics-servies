@@ -80,6 +80,11 @@
           "maxLength": 16,
           "description": "Optional near addition (ADD) power under the left eye."
         },
+        "ipd": {
+          "type": "string",
+          "maxLength": 16,
+          "description": "Optional interpupillary distance (IPD) measurement."
+        },
         "usageType": {
           "type": "string",
           "enum": ["distance", "reading", ""],
@@ -215,6 +220,11 @@
           "type": "string",
           "maxLength": 16,
           "description": "Optional near addition (ADD) power."
+        },
+        "ipd": {
+          "type": "string",
+          "maxLength": 16,
+          "description": "Optional interpupillary distance (IPD) measurement."
         },
         "usageType": {
           "type": "string",

@@ -592,7 +592,7 @@ test('sanitizeFramePhoto and normalizePriceItem preserve valid compressed frame 
   assert.equal(lensIgnoringPhoto.photo, '');
 });
 
-test('normalizeCustomerRecord preserves add power and distance/reading usageType', () => {
+test('normalizeCustomerRecord preserves add power, ipd, and distance/reading usageType', () => {
   const rec = normalizeCustomerRecord({
     id: 'cust_add_1',
     name: 'ماجد سمير',
@@ -601,10 +601,12 @@ test('normalizeCustomerRecord preserves add power and distance/reading usageType
     r: ['-1.00', '-', '-'],
     l: ['-1.25', '-0.50', '90'],
     add: '+2.00',
+    ipd: '63 mm',
     usageType: 'reading',
   });
   assert.ok(rec);
   assert.equal(rec.add, '+2.00');
+  assert.equal(rec.ipd, '63 mm');
   assert.equal(rec.usageType, 'reading');
 
   const fallback = normalizeCustomerRecord({
@@ -615,6 +617,7 @@ test('normalizeCustomerRecord preserves add power and distance/reading usageType
   assert.ok(fallback);
   assert.equal(fallback.usageType, '');
   assert.equal(fallback.add, '');
+  assert.equal(fallback.ipd, '');
 });
 
 test('applyCustomerDeliverySettlement settles remaining balance to خالص and updates stats revenue', () => {
@@ -733,6 +736,8 @@ test('buildReceiptShareSummary includes tracking link and totals for customers a
       photo: '',
       r: ['-1.50', '-', '-'],
       l: ['-1.25', '-', '-'],
+      add: '+1.50',
+      ipd: '62 mm',
       usageType: 'distance',
       status: 0,
       hist: [1],
@@ -744,6 +749,8 @@ test('buildReceiptShareSummary includes tracking link and totals for customers a
     trackingUrl: 'https://mido-optics.web.app/#track-tok99881',
   });
   assert.match(custSummary, /سارة محمود/);
+  assert.match(custSummary, /ADD: \+1\.50/);
+  assert.match(custSummary, /IPD: 62 mm/);
   assert.match(custSummary, /المتبقي: 500 جنيه/);
   assert.match(custSummary, /https:\/\/mido-optics\.web\.app\/#track-tok99881/);
 
@@ -942,6 +949,7 @@ test('normalizeWebOrder, filterWebOrders, and mapWebOrderToCustomerInput preserv
   assert.deepEqual(custInput.r, ['-1.50', '-0.50', '90']);
   assert.deepEqual(custInput.l, ['-1.75', '-0.25', '85']);
   assert.equal(custInput.add, '+1.50');
+  assert.equal(custInput.ipd, '63');
   assert.equal(custInput.usageType, 'reading');
 
   const secondOrder: WebOrder = {

@@ -59,7 +59,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'id', 'ownerId', 'date', 'name', 'phone', 'frame', 'lens',
           'framePrice', 'lensPrice', 'total', 'paid', 'photo', 'r', 'l',
-          'add', 'usageType', 'status', 'hist', 'tok', 'pickupDate', 'delivered',
+          'add', 'ipd', 'usageType', 'status', 'hist', 'tok', 'pickupDate', 'delivered',
           'createdAt', 'updatedAt'
         ])
         && data.id is string && data.id == customerId && data.id.size() <= 64 && isValidId(data.id)
@@ -77,6 +77,7 @@ service cloud.firestore {
         && isValidEyeTuple(data.r)
         && isValidEyeTuple(data.l)
         && (!('add' in data) || (data.add is string && data.add.size() <= 16))
+        && (!('ipd' in data) || (data.ipd is string && data.ipd.size() <= 16))
         && (!('usageType' in data) || (data.usageType is string && data.usageType in ['distance', 'reading', '']))
         && data.status is int && data.status >= 0 && data.status <= 4
         && isValidHist(data.hist)
@@ -96,7 +97,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'tok', 'ownerId', 'customerId', 'shopName', 'n', 'frame', 'lens',
-          'total', 'paid', 'ph', 'r', 'l', 'add', 'usageType', 's', 'h',
+          'total', 'paid', 'ph', 'r', 'l', 'add', 'ipd', 'usageType', 's', 'h',
           'pickupDate', 'delivered', 'createdAt', 'updatedAt'
         ])
         && data.tok is string && data.tok == trackId && data.tok.size() >= 8 && data.tok.size() <= 32 && isValidId(data.tok)
@@ -112,6 +113,7 @@ service cloud.firestore {
         && isValidEyeTuple(data.r)
         && isValidEyeTuple(data.l)
         && (!('add' in data) || (data.add is string && data.add.size() <= 16))
+        && (!('ipd' in data) || (data.ipd is string && data.ipd.size() <= 16))
         && (!('usageType' in data) || (data.usageType is string && data.usageType in ['distance', 'reading', '']))
         && data.s is int && data.s >= 0 && data.s <= 4
         && isValidHist(data.h)
@@ -305,10 +307,10 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'frame', 'lens', 'framePrice', 'lensPrice', 'total', 'paid', 'photo', 'r', 'l', 'add', 'usageType', 'pickupDate', 'updatedAt'])
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'frame', 'lens', 'framePrice', 'lensPrice', 'total', 'paid', 'photo', 'r', 'l', 'add', 'ipd', 'usageType', 'pickupDate', 'updatedAt'])
           || incoming().diff(existing()).affectedKeys().hasOnly(['status', 'hist', 'updatedAt'])
           || incoming().diff(existing()).affectedKeys().hasOnly(['status', 'hist', 'delivered', 'paid', 'updatedAt'])
-          || incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'frame', 'lens', 'framePrice', 'lensPrice', 'total', 'paid', 'photo', 'r', 'l', 'add', 'usageType', 'pickupDate', 'status', 'hist', 'delivered', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'frame', 'lens', 'framePrice', 'lensPrice', 'total', 'paid', 'photo', 'r', 'l', 'add', 'ipd', 'usageType', 'pickupDate', 'status', 'hist', 'delivered', 'updatedAt'])
         );
 
       allow delete: if isSignedIn() && isVerified() && isValidId(customerId) && existing().ownerId == request.auth.uid;
@@ -341,8 +343,8 @@ service cloud.firestore {
         && (
           incoming().diff(existing()).affectedKeys().hasOnly(['s', 'h', 'updatedAt'])
           || incoming().diff(existing()).affectedKeys().hasOnly(['s', 'h', 'delivered', 'paid', 'updatedAt'])
-          || incoming().diff(existing()).affectedKeys().hasOnly(['shopName', 'n', 'frame', 'lens', 'total', 'paid', 'ph', 'r', 'l', 'add', 'usageType', 'pickupDate', 'updatedAt'])
-          || incoming().diff(existing()).affectedKeys().hasOnly(['shopName', 'n', 'frame', 'lens', 'total', 'paid', 'ph', 'r', 'l', 'add', 'usageType', 'pickupDate', 's', 'h', 'delivered', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['shopName', 'n', 'frame', 'lens', 'total', 'paid', 'ph', 'r', 'l', 'add', 'ipd', 'usageType', 'pickupDate', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['shopName', 'n', 'frame', 'lens', 'total', 'paid', 'ph', 'r', 'l', 'add', 'ipd', 'usageType', 'pickupDate', 's', 'h', 'delivered', 'updatedAt'])
         );
 
       allow delete: if isSignedIn() && isVerified() && isValidId(trackId) && existing().ownerId == request.auth.uid;

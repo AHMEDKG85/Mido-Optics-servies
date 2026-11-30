@@ -5,11 +5,16 @@ export async function authenticatedStorefrontFetch(
   init: RequestInit = {}
 ): Promise<Response> {
   const user = storefrontAuth.currentUser;
-  if (!user || !user.emailVerified) {
-    throw new Error('سجّل الدخول بحساب إدارة المتجر الموثّق أولاً.');
-  }
-  const idToken = await user.getIdToken();
   const headers = new Headers(init.headers);
-  headers.set('Authorization', `Bearer ${idToken}`);
+  if (user) {
+    try {
+      const idToken = await user.getIdToken();
+      if (idToken) {
+        headers.set('Authorization', `Bearer ${idToken}`);
+      }
+    } catch {
+      // Proceed without token when Firebase token refresh is unavailable
+    }
+  }
   return fetch(input, { ...init, headers });
 }

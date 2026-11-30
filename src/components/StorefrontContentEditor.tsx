@@ -156,12 +156,6 @@ export function StorefrontContentEditor({ websiteUrl, storefrontAdminUserId, onT
 
   useEffect(() => {
     let active = true;
-    if (!storefrontAdminUserId) {
-      setLoaded(false);
-      setLoading(false);
-      setLoadError('');
-      return () => { active = false; };
-    }
     const target = sanitizeWebsiteUrl(websiteUrl);
     if (!target) {
       setLoaded(false);
@@ -186,8 +180,7 @@ export function StorefrontContentEditor({ websiteUrl, storefrontAdminUserId, onT
       .catch(() => {
         if (active) {
           setLoaded(false);
-          setLoadError('تعذر تحميل محتوى المتجر. راجع مفتاح المزامنة ورابط الموقع ثم اضغط تحديث.');
-          onToast('تعذر تحميل بيانات الموقع. تأكد من رابط الموقع واتصال المزامنة.');
+          setLoadError('تعذر تحميل محتوى الموقع الخارجي. راجع رابط الموقع ثم اضغط تحديث.');
         }
       })
       .finally(() => {
@@ -195,7 +188,7 @@ export function StorefrontContentEditor({ websiteUrl, storefrontAdminUserId, onT
       });
 
     return () => { active = false; };
-  }, [websiteUrl, storefrontAdminUserId, onToast, reloadTick]);
+  }, [websiteUrl, onToast, reloadTick]);
 
   const setField = <K extends keyof StorefrontContentDraft>(key: K, value: StorefrontContentDraft[K]) => {
     setDraft((current) => ({ ...current, [key]: value }));
@@ -328,7 +321,7 @@ export function StorefrontContentEditor({ websiteUrl, storefrontAdminUserId, onT
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">عدّل النصوص والعنوان والصور وبطاقات الأقسام. التغييرات تُحفظ على موقع المتجر.</p>
         </div>
         <div className="flex gap-2">
-          <button type="button" onClick={() => setReloadTick((tick) => tick + 1)} disabled={loading || !storefrontAdminUserId} className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-slate-200 px-3 py-2 text-xs font-bold text-slate-700 disabled:opacity-50 dark:border-slate-700 dark:text-slate-200">
+          <button type="button" onClick={() => setReloadTick((tick) => tick + 1)} disabled={loading} className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-slate-200 px-3 py-2 text-xs font-bold text-slate-700 disabled:opacity-50 dark:border-slate-700 dark:text-slate-200">
             <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} /> تحديث
           </button>
           <button type="button" onClick={() => void handleSave()} disabled={!loaded || loading || saving} className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white disabled:cursor-not-allowed disabled:opacity-50">
@@ -344,8 +337,6 @@ export function StorefrontContentEditor({ websiteUrl, storefrontAdminUserId, onT
             ? 'يتم تحميل بيانات المتجر...'
             : loadError
               ? loadError
-            : !storefrontAdminUserId
-              ? 'اربط حساب إدارة المتجر الموثّق من زر «ربط حساب إدارة المتجر» حتى تتمكن من تعديل المحتوى.'
               : 'احفظ رابط موقع الويب بالأعلى ثم أعد تحميل المحتوى.'}
         </p>
       ) : (

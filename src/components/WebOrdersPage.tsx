@@ -217,6 +217,21 @@ export const WebOrdersPage: React.FC<WebOrdersPageProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+            <a
+              href="/shop"
+              className="min-h-[42px] px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 shadow-sm whitespace-nowrap"
+            >
+              <Globe className="w-4 h-4" />
+              <span>فتح المتجر</span>
+            </a>
+
+            <a
+              href="#web-control"
+              className="min-h-[42px] px-3.5 py-2 rounded-xl border border-[#c9a24b]/60 bg-[#f9f3e3] dark:bg-[#1f2b36] hover:bg-[#f2e7ca] text-[#8f6c1e] dark:text-[#e8cf8b] text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+            >
+              <span>لوحة التحكم للموقع</span>
+            </a>
+
             <button
               type="button"
               onClick={() => void handlePullNowClick()}
@@ -232,7 +247,7 @@ export const WebOrdersPage: React.FC<WebOrdersPageProps> = ({
                 type="button"
                 onClick={() => void onSignOutStorefront()}
                 className="min-h-[42px] px-3.5 py-2 rounded-xl border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/35 text-emerald-800 dark:text-emerald-300 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-                title={storefrontUser.email || 'متصل بحساب إدارة المتجر'}
+                title={storefrontUser.email || 'متصل بسحابة المتجر'}
               >
                 <CheckCircle2 className="w-4 h-4 shrink-0" />
                 <span className="max-w-[140px] truncate" dir="ltr">
@@ -247,7 +262,7 @@ export const WebOrdersPage: React.FC<WebOrdersPageProps> = ({
                 className="min-h-[42px] px-3.5 py-2 rounded-xl border border-[#c9a24b]/60 bg-[#f9f3e3] dark:bg-[#1f2b36] hover:bg-[#f2e7ca] text-[#8f6c1e] dark:text-[#e8cf8b] text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
               >
                 <LogIn className="w-4 h-4" />
-                <span>ربط حساب إدارة المتجر</span>
+                <span>ربط سحابة المتجر (اختياري)</span>
               </button>
             )}
           </div>
@@ -430,16 +445,13 @@ export const WebOrdersPage: React.FC<WebOrdersPageProps> = ({
               <RefreshCw className={`w-4 h-4 ${pulling ? 'animate-spin' : ''}`} />
               <span>فحص الطلبات الجديدة الآن</span>
             </button>
-            {!storefrontUser && (
-              <button
-                type="button"
-                onClick={() => void onSignInStorefront()}
-                className="min-h-[42px] px-4 py-2 rounded-xl border border-[#c9a24b] text-[#8f6c1e] dark:text-[#e8cf8b] text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <LogIn className="w-4 h-4" />
-                <span>ربط حساب إدارة المتجر</span>
-              </button>
-            )}
+            <a
+              href="/shop"
+              className="min-h-[42px] px-4 py-2 rounded-xl border border-[#c9a24b] text-[#8f6c1e] dark:text-[#e8cf8b] text-xs sm:text-sm font-bold inline-flex items-center gap-1.5"
+            >
+              <Globe className="w-4 h-4" />
+              <span>زيارة واجهة المتجر</span>
+            </a>
           </div>
         </div>
       ) : filtered.length === 0 ? (

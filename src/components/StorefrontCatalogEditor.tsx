@@ -97,12 +97,6 @@ export function StorefrontCatalogEditor({ websiteUrl, storefrontAdminUserId, onT
   const target = sanitizeWebsiteUrl(websiteUrl);
 
   const loadProducts = useCallback(async () => {
-    if (!storefrontAdminUserId) {
-      setProducts([]);
-      setLoading(false);
-      setLoadError('اربط حساب إدارة المتجر الموثّق من زر «ربط حساب إدارة المتجر» حتى تتمكن من تعديل الكتالوج.');
-      return;
-    }
     if (!target) {
       setLoadError('احفظ رابط موقع الويب بالأعلى لتحميل المنتجات.');
       return;
@@ -128,7 +122,7 @@ export function StorefrontCatalogEditor({ websiteUrl, storefrontAdminUserId, onT
     } finally {
       setLoading(false);
     }
-  }, [target, storefrontAdminUserId]);
+  }, [target]);
 
   useEffect(() => {
     void loadProducts();
@@ -249,7 +243,7 @@ export function StorefrontCatalogEditor({ websiteUrl, storefrontAdminUserId, onT
           <button type="button" onClick={() => setReloadTick((tick) => tick + 1)} disabled={loading} className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold text-slate-700 dark:text-slate-200 disabled:opacity-50">
             <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} /> تحديث
           </button>
-        <button type="button" onClick={() => setDraft(makeBlankDraft())} disabled={!target || !storefrontAdminUserId || loading} className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-[#c9a24b] px-3 text-xs font-extrabold text-white disabled:opacity-50">
+        <button type="button" onClick={() => setDraft(makeBlankDraft())} disabled={!target || loading} className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-[#c9a24b] px-3 text-xs font-extrabold text-white disabled:opacity-50">
             <Plus className="h-4 w-4" /> إضافة منتج
           </button>
         </div>
@@ -311,7 +305,7 @@ export function StorefrontCatalogEditor({ websiteUrl, storefrontAdminUserId, onT
 
           <div className="flex flex-wrap justify-end gap-2">
             <button type="button" onClick={() => setDraft(null)} className="min-h-11 rounded-xl border border-slate-200 px-4 text-xs font-bold text-slate-700 dark:border-slate-700 dark:text-slate-200">إلغاء</button>
-            <button type="button" onClick={() => void saveDraft()} disabled={saving || compressingImage || !storefrontAdminUserId} className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-emerald-600 px-4 text-xs font-extrabold text-white disabled:opacity-50">{saving || compressingImage ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />} {compressingImage ? 'تجهيز الصورة...' : 'حفظ المنتج'}</button>
+            <button type="button" onClick={() => void saveDraft()} disabled={saving || compressingImage} className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-emerald-600 px-4 text-xs font-extrabold text-white disabled:opacity-50">{saving || compressingImage ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />} {compressingImage ? 'تجهيز الصورة...' : 'حفظ المنتج'}</button>
           </div>
         </div>
       )}
@@ -343,8 +337,8 @@ export function StorefrontCatalogEditor({ websiteUrl, storefrontAdminUserId, onT
                   <div className="mt-3 flex items-center justify-between gap-2">
                     <span className="text-sm font-extrabold text-[#8f6c1e] dark:text-[#e8cf8b]">{Number(product.price).toLocaleString('en-US')} ج.م</span>
                     <div className="flex gap-1.5">
-                      <button type="button" disabled={!storefrontAdminUserId} onClick={() => setDraft(asDraft(product))} className="inline-flex min-h-11 items-center gap-1 rounded-lg border border-slate-200 px-2 text-[11px] font-bold text-slate-700 disabled:opacity-50 dark:border-slate-700 dark:text-slate-200"><Pencil className="h-3.5 w-3.5" /> تعديل</button>
-                      {confirmDeleteId === product.id ? <button type="button" disabled={!storefrontAdminUserId} onClick={() => void deleteProduct(product)} className="min-h-11 rounded-lg bg-rose-600 px-2 text-[11px] font-extrabold text-white disabled:opacity-50">تأكيد الحذف</button> : <button type="button" disabled={!storefrontAdminUserId} onClick={() => setConfirmDeleteId(product.id)} className="inline-flex min-h-11 items-center gap-1 rounded-lg border border-rose-200 px-2 text-[11px] font-bold text-rose-600 disabled:opacity-50 dark:border-rose-900 dark:text-rose-400"><Trash2 className="h-3.5 w-3.5" /> حذف</button>}
+                      <button type="button" onClick={() => setDraft(asDraft(product))} className="inline-flex min-h-11 items-center gap-1 rounded-lg border border-slate-200 px-2 text-[11px] font-bold text-slate-700 dark:border-slate-700 dark:text-slate-200"><Pencil className="h-3.5 w-3.5" /> تعديل</button>
+                      {confirmDeleteId === product.id ? <button type="button" onClick={() => void deleteProduct(product)} className="min-h-11 rounded-lg bg-rose-600 px-2 text-[11px] font-extrabold text-white">تأكيد الحذف</button> : <button type="button" onClick={() => setConfirmDeleteId(product.id)} className="inline-flex min-h-11 items-center gap-1 rounded-lg border border-rose-200 px-2 text-[11px] font-bold text-rose-600 dark:border-rose-900 dark:text-rose-400"><Trash2 className="h-3.5 w-3.5" /> حذف</button>}
                     </div>
                   </div>
                 </div>
