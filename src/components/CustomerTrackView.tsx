@@ -34,7 +34,6 @@ interface TrackDisplayData {
   r: EyeTuple;
   l: EyeTuple;
   add: string;
-  ipd: string;
   usageType: UsageType;
   status: number;
   hist: Array<number | null>;
@@ -94,7 +93,6 @@ export const CustomerTrackView: React.FC<CustomerTrackViewProps> = ({
         r: localCustomer.r,
         l: localCustomer.l,
         add: localCustomer.add || '',
-        ipd: localCustomer.ipd || '',
         usageType: localCustomer.usageType || '',
         status: localCustomer.status,
         hist: localCustomer.hist,
@@ -118,7 +116,6 @@ export const CustomerTrackView: React.FC<CustomerTrackViewProps> = ({
         r: ['-', '-', '-'],
         l: ['-', '-', '-'],
         add: '',
-        ipd: '',
         usageType: '',
         status: localRepair.status,
         hist: localRepair.hist,
@@ -159,7 +156,6 @@ export const CustomerTrackView: React.FC<CustomerTrackViewProps> = ({
           r: ['-', '-', '-'],
           l: ['-', '-', '-'],
           add: '',
-          ipd: '',
           usageType: '',
           status: Number(d.s || 0),
           hist: Array.isArray(d.h) ? (d.h as Array<number | null>) : [],
@@ -196,7 +192,6 @@ export const CustomerTrackView: React.FC<CustomerTrackViewProps> = ({
             ? ([d.l[0] || '-', d.l[1] || '-', d.l[2] || '-'] as EyeTuple)
             : ['-', '-', '-'],
           add: String(d.add ?? localCustomer?.add ?? ''),
-          ipd: String(d.ipd ?? localCustomer?.ipd ?? ''),
           usageType: rawUsage || localCustomer?.usageType || '',
           status: Number(d.s || 0),
           hist: Array.isArray(d.h) ? (d.h as Array<number | null>) : [],
@@ -446,16 +441,6 @@ export const CustomerTrackView: React.FC<CustomerTrackViewProps> = ({
                         </td>
                         <td colSpan={3} className="py-1.5 px-2 font-bold">
                           {data.add}
-                        </td>
-                      </tr>
-                    )}
-                    {data.ipd && (
-                      <tr className="bg-[#f3f9fd]/70 dark:bg-[#1b3042]/40">
-                        <td className="py-1.5 px-2 font-bold text-[#8f6c1e] dark:text-[#e8cf8b]">
-                          IPD
-                        </td>
-                        <td colSpan={3} className="py-1.5 px-2 font-bold">
-                          {data.ipd}
                         </td>
                       </tr>
                     )}

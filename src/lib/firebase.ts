@@ -24,7 +24,6 @@ try {
   firestoreInstance = initializeFirestore(
     app,
     {
-      experimentalAutoDetectLongPolling: true,
       localCache: persistentLocalCache({
         tabManager: persistentMultipleTabManager(),
       }),
@@ -90,40 +89,13 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
-export interface ConnectionTestResult {
-  status: 'connected' | 'offline' | 'error';
-  checkedAt: number;
-  latencyMs: number;
-  message: string;
-}
-
-export async function testConnection(): Promise<ConnectionTestResult> {
-  const startedAt = Date.now();
+export async function testConnection(): Promise<void> {
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
-    return {
-      status: 'connected',
-      checkedAt: Date.now(),
-      latencyMs: Math.max(0, Date.now() - startedAt),
-      message: 'تم الاتصال بخادم Cloud Firestore بنجاح.',
-    };
   } catch (error) {
-    const rawMsg = error instanceof Error ? error.message : String(error);
-    if (rawMsg.includes('the client is offline')) {
-      console.warn('Firestore connection check: operating in offline mode until backend responds.');
-      return {
-        status: 'offline',
-        checkedAt: Date.now(),
-        latencyMs: Math.max(0, Date.now() - startedAt),
-        message: 'العميل غير متصل بالخادم (the client is offline).',
-      };
+    if (error instanceof Error && error.message.includes('the client is offline')) {
+      console.error('Please check your Firebase configuration or network connection.');
     }
-    return {
-      status: 'error',
-      checkedAt: Date.now(),
-      latencyMs: Math.max(0, Date.now() - startedAt),
-      message: rawMsg,
-    };
   }
 }
 

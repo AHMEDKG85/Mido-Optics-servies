@@ -23,7 +23,6 @@ export interface CustomerRecord {
   r: EyeTuple;
   l: EyeTuple;
   add?: string;
-  ipd?: string;
   usageType?: UsageType;
   status: number;
   hist: Array<number | null>;
@@ -46,7 +45,6 @@ export interface TrackOrderRecord {
   r: EyeTuple;
   l: EyeTuple;
   add?: string;
-  ipd?: string;
   usageType?: UsageType;
   s: number;
   h: Array<number | null>;
@@ -166,10 +164,6 @@ export interface WebProduct {
   name: string;
   category: WebProductCategory;
   price: number;
-  brand?: string;
-  discountPrice?: number;
-  featured?: boolean;
-  newArrival?: boolean;
   colors: string[];
   available: boolean;
   notes: string;
@@ -264,7 +258,6 @@ export interface PendingWebOrderSyncOp {
   id: string;
   type: 'upsert' | 'delete';
   orderId: string;
-  orderCode?: string;
   order?: WebOrder;
   queuedAt: number;
 }
@@ -278,50 +271,11 @@ export type NavPage =
   | 'archive'
   | 'prices'
   | 'stats'
-  | 'web-control'
-  | 'sync-status';
+  | 'web-control';
 
 export type AppPage = NavPage | 'track' | 'rtrack';
 
 export type SyncState = 'synced' | 'syncing' | 'offline' | 'local-only' | 'error';
-
-export type SyncCollectionKey =
-  | 'customers'
-  | 'prices'
-  | 'repairs'
-  | 'webProducts'
-  | 'webOrders';
-
-export interface SyncErrorLogEntry {
-  id: string;
-  timestamp: number;
-  source: 'flush' | 'firestore' | 'listener' | 'settings' | 'connection' | 'storefront';
-  operationType: string;
-  path: string | null;
-  message: string;
-  code?: string;
-  authEmail?: string | null;
-  authUid?: string | null;
-  emailVerified?: boolean | null;
-  diagnosis: string;
-  rawJson?: string;
-}
-
-export interface FirestoreConnectionCheck {
-  status: 'unknown' | 'checking' | 'connected' | 'offline' | 'error';
-  checkedAt: number | null;
-  latencyMs: number | null;
-  message: string;
-}
-
-export interface PendingSyncSummaryItem {
-  id: string;
-  collection: SyncCollectionKey;
-  type: 'upsert' | 'delete';
-  docId: string;
-  label: string;
-  queuedAt: number;
-}
 
 export const ORDER_STAGES = [
   'تم استلام الطلب',

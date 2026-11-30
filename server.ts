@@ -1,6 +1,5 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import http from 'node:http';
 import path from 'node:path';
 import express from 'express';
 import type { Request, Response } from 'express';
@@ -148,7 +147,6 @@ function normalizeIncomingOrder(body: unknown): IncomingOrderRecord | null {
 
 async function startServer() {
   const app = express();
-  const httpServer = http.createServer(app);
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '1mb' }));
 
@@ -297,13 +295,8 @@ async function startServer() {
 
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');
-    const hmrDisabled = process.env.DISABLE_HMR === 'true';
     const vite = await createViteServer({
-      server: {
-        middlewareMode: true,
-        ws: { server: httpServer },
-        ...(hmrDisabled ? { hmr: false } : {}),
-      },
+      server: { middlewareMode: true },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -315,7 +308,7 @@ async function startServer() {
     });
   }
 
-  httpServer.listen(PORT, '0.0.0.0', () => {
+  app.listen(PORT, '0.0.0.0', () => {
     console.log(`[server] Mido Optics listening on http://0.0.0.0:${PORT}`);
   });
 }

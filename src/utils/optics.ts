@@ -6,19 +6,11 @@ import {
   LensInventorySnapshot,
   LensSheet,
   ORDER_STAGES,
-  PendingPriceSyncOp,
-  PendingRepairSyncOp,
-  PendingSyncOp,
-  PendingSyncSummaryItem,
-  PendingWebOrderSyncOp,
-  PendingWebProductSyncOp,
   PickupReminderSummary,
   PriceItem,
   PriceItemCategory,
   REPAIR_STAGES,
   RepairRecord,
-  SyncCollectionKey,
-  SyncErrorLogEntry,
   USAGE_TYPE_LABELS,
   UsageType,
   WEB_PRODUCT_CATEGORY_LABELS,
@@ -348,10 +340,6 @@ export function sanitizeAddPower(raw: unknown): string {
   return String(raw ?? '').trim().slice(0, 16);
 }
 
-export function sanitizeIpd(raw: unknown): string {
-  return String(raw ?? '').trim().slice(0, 16);
-}
-
 export function normalizeUsageType(raw: unknown): UsageType {
   if (raw === 'distance' || raw === 'reading') {
     return raw;
@@ -394,7 +382,6 @@ export function normalizeCustomerRecord(raw: unknown): CustomerRecord | null {
     r: sanitizeEyeTuple(obj.r),
     l: sanitizeEyeTuple(obj.l),
     add: sanitizeAddPower(obj.add),
-    ipd: sanitizeIpd(obj.ipd),
     usageType: normalizeUsageType(obj.usageType),
     status: statusNum,
     hist,
@@ -1159,18 +1146,11 @@ export function buildReceiptShareSummary(params: {
     const invoiceNumber = `INV-${customer.id.slice(-8).toUpperCase()}`;
     const rest = calculateRemaining(customer.total, customer.paid);
     const details = [customer.frame, customer.lens].filter(Boolean).join(' · ');
-    const rxExtras = [
-      customer.add ? `ADD: ${customer.add}` : '',
-      customer.ipd ? `IPD: ${customer.ipd}` : '',
-    ]
-      .filter(Boolean)
-      .join(' | ');
     return [
       `فاتورة من ${shopName} (${invoiceNumber})`,
       `العميل: ${customer.name}`,
       customer.usageType ? `الاستخدام: ${USAGE_TYPE_LABELS[customer.usageType]}` : '',
       details ? `الطلب: ${details}` : '',
-      rxExtras ? `مقاسات إضافية: ${rxExtras}` : '',
       `الإجمالي: ${customer.total} جنيه | المدفوع: ${customer.paid} جنيه | المتبقي: ${
         rest > 0 ? `${rest} جنيه` : 'خالص'
       }`,
@@ -1975,7 +1955,7 @@ export function mapWebProductToStorefrontLens(
     : [];
 
   return {
-    docId: `lens-${numericId}`,
+    docId: `lens-${buildStorefrontSlug(product.id, 'lens')}`,
     id: numericId,
     name: product.name.slice(0, 140),
     subtitle: (product.notes || 'عدسة طبية معتمدة').slice(0, 240),
@@ -2213,7 +2193,6 @@ export function mapWebOrderToCustomerInput(order: WebOrder): {
   r: [string, string, string];
   l: [string, string, string];
   add: string;
-  ipd: string;
   usageType: UsageType;
   pickupDate: string;
 } {
@@ -2241,7 +2220,6 @@ export function mapWebOrderToCustomerInput(order: WebOrder): {
     ? [rx.os.sph || '-', rx.os.cyl || '-', rx.os.axis || '-']
     : ['-', '-', '-'];
   const add = sanitizeAddPower(rx?.os.add || rx?.od.add || '');
-  const ipd = sanitizeIpd(rx?.ipd || '');
 
   const photo =
     order.items
@@ -2261,274 +2239,10 @@ export function mapWebOrderToCustomerInput(order: WebOrder): {
     r,
     l,
     add,
-    ipd,
     usageType: add ? 'reading' : '',
     pickupDate: '',
   };
 }
-
-export function collectUnsyncedPreSignInRecords<
-  T extends { id: string; ownerId?: string },
-  P extends { type: 'upsert' | 'delete' }
->(params: {
-  localRecords: T[];
-  serverKnownIds: ReadonlySet<string>;
-  pendingOps: P[];
-  getPendingId: (op: P) => string;
-}): T[] {
-  const { localRecords, serverKnownIds, pendingOps, getPendingId } = params;
-  const pendingIds = new Set(pendingOps.map(getPendingId));
-  return localRecords.filter(
-    (item) => !item.ownerId && !serverKnownIds.has(item.id) && !pendingIds.has(item.id)
-  );
-}
-
-export function summarizeStorefrontCatalogCounts(
-  products: WebProduct[],
-  cloudCounts?: { publishedProductsCount?: number; publishedLensesCount?: number }
-): { publishedProductsCount: number; publishedLensesCount: number } {
-  let localProductsCount = 0;
-  let localLensesCount = 0;
-  for (const product of products) {
-    if (!product.available) continue;
-    if (product.category === 'lenses') localLensesCount += 1;
-    else localProductsCount += 1;
-  }
-  return {
-    publishedProductsCount: Math.max(
-      localProductsCount,
-      Math.max(0, Math.trunc(cloudCounts?.publishedProductsCount ?? 0))
-    ),
-    publishedLensesCount: Math.max(
-      localLensesCount,
-      Math.max(0, Math.trunc(cloudCounts?.publishedLensesCount ?? 0))
-    ),
-  };
-}
-
-export function diagnoseFirestoreSyncError(params: {
-  message: string;
-  operationType?: string;
-  path?: string | null;
-  emailVerified?: boolean | null;
-  authUid?: string | null;
-}): string {
-  const msg = (params.message || '').toLowerCase();
-  const op = (params.operationType || '').toLowerCase();
-  const path = params.path || '';
-
-  if (msg.includes('permission') || msg.includes('missing or insufficient permissions')) {
-    if (!params.authUid) {
-      return 'لا يوجد حساب مسجّل دخول حالياً لتمرير قواعد الأمان (request.auth == null).';
-    }
-    if (params.emailVerified === false) {
-      return 'البريد الإلكتروني للحساب غير مُفعّل (email_verified = false)، وقواعد Firestore تشترط بريداً مُفعّلاً.';
-    }
-    if (op === 'delete' || op === 'get') {
-      return `فشل ${op === 'delete' ? 'حذف' : 'قراءة'} المستند (${path || 'غير محدد'})؛ قد يكون المستند محذوفاً مسبقاً أو مملوكاً لحساب آخر أو أن القواعد لا تسمح بقراءة/حذف مستند غير موجود.`;
-    }
-    if (path.startsWith('customers/') || path.startsWith('track/')) {
-      return 'رفضت قواعد Firestore كتابة بيانات العميل/التتبع: تحقق من تطابق الحقول المرسلة (مثل ipd أو add أو ownerId) مع القواعد المنشورة (firestore.rules).';
-    }
-    return `رفضت قواعد الأمان العملية (${params.operationType || 'write'}) على المسار (${path || 'غير محدد'}) — تأكد من تطابق الحقول مع firestore.rules وملكية ownerId.`;
-  }
-
-  if (msg.includes('offline') || msg.includes('unavailable') || msg.includes('failed to fetch')) {
-    return 'تعذر الوصول إلى خادم Firestore حالياً؛ تحقق من الاتصال بالإنترنت أو إعدادات المشروع.';
-  }
-
-  if (msg.includes('quota')) {
-    return 'تم تجاوز حصة الاستخدام اليومية المجانية لقاعدة Firestore.';
-  }
-
-  if (msg.includes('مهلة') || msg.includes('timeout') || msg.includes('deadline')) {
-    return 'انتهت مهلة انتظار الخادم قبل إتمام العملية — الشبكة بطيئة أو الاتصال منقطع.';
-  }
-
-  if (msg.includes('not-found') || msg.includes('no document to update')) {
-    return 'المستند المطلوب تحديثه غير موجود على الخادم (ربما حُذف من جهاز آخر).';
-  }
-
-  return 'راجع تفاصيل الخطأ والمسار أدناه لتحديد سبب الرفض أو تعذر الاتصال.';
-}
-
-export function parseFirestoreSyncErrorEntry(params: {
-  err: unknown;
-  source: SyncErrorLogEntry['source'];
-  fallbackOperationType?: string;
-  fallbackPath?: string | null;
-  authFallback?: { uid?: string | null; email?: string | null; emailVerified?: boolean | null };
-  timestamp?: number;
-  id?: string;
-}): SyncErrorLogEntry {
-  const ts = params.timestamp ?? Date.now();
-  const id = params.id ?? `sync_err_${ts}_${Math.random().toString(36).slice(2, 7)}`;
-
-  let rawMessage =
-    params.err instanceof Error
-      ? params.err.message
-      : typeof params.err === 'string'
-      ? params.err
-      : 'خطأ غير معروف أثناء المزامنة';
-  const errCode =
-    params.err && typeof params.err === 'object' && 'code' in params.err
-      ? String((params.err as { code?: unknown }).code || '')
-      : undefined;
-
-  let parsedOp = params.fallbackOperationType || 'write';
-  let parsedPath = params.fallbackPath ?? null;
-  let parsedMessage = rawMessage;
-  let authEmail = params.authFallback?.email ?? null;
-  let authUid = params.authFallback?.uid ?? null;
-  let emailVerified = params.authFallback?.emailVerified ?? null;
-  let rawJson: string | undefined;
-
-  const trimmed = rawMessage.trim();
-  if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
-    try {
-      const obj = JSON.parse(trimmed) as {
-        error?: unknown;
-        operationType?: unknown;
-        path?: unknown;
-        authInfo?: {
-          userId?: unknown;
-          email?: unknown;
-          emailVerified?: unknown;
-        };
-      };
-      if (obj && typeof obj === 'object' && 'error' in obj) {
-        rawJson = trimmed;
-        parsedMessage = String(obj.error || rawMessage);
-        if (typeof obj.operationType === 'string' && obj.operationType) {
-          parsedOp = obj.operationType;
-        }
-        if (typeof obj.path === 'string' || obj.path === null) {
-          parsedPath = obj.path;
-        }
-        if (obj.authInfo && typeof obj.authInfo === 'object') {
-          authUid = obj.authInfo.userId ? String(obj.authInfo.userId) : authUid;
-          authEmail = obj.authInfo.email ? String(obj.authInfo.email) : authEmail;
-          if (typeof obj.authInfo.emailVerified === 'boolean') {
-            emailVerified = obj.authInfo.emailVerified;
-          }
-        }
-      }
-    } catch {
-      // Keep raw message if not JSON
-    }
-  }
-
-  return {
-    id,
-    timestamp: ts,
-    source: params.source,
-    operationType: parsedOp,
-    path: parsedPath,
-    message: parsedMessage.slice(0, 600),
-    ...(errCode ? { code: errCode } : {}),
-    authEmail,
-    authUid,
-    emailVerified,
-    diagnosis: diagnoseFirestoreSyncError({
-      message: parsedMessage,
-      operationType: parsedOp,
-      path: parsedPath,
-      emailVerified,
-      authUid,
-    }),
-    ...(rawJson ? { rawJson } : {}),
-  };
-}
-
-export function buildPendingSyncBreakdown(params: {
-  pendingOps: PendingSyncOp[];
-  pendingPriceOps: PendingPriceSyncOp[];
-  pendingRepairOps: PendingRepairSyncOp[];
-  pendingWebProductOps: PendingWebProductSyncOp[];
-  pendingWebOrderOps: PendingWebOrderSyncOp[];
-}): {
-  total: number;
-  counts: Record<SyncCollectionKey, number>;
-  items: PendingSyncSummaryItem[];
-} {
-  const counts: Record<SyncCollectionKey, number> = {
-    customers: params.pendingOps.length,
-    prices: params.pendingPriceOps.length,
-    repairs: params.pendingRepairOps.length,
-    webProducts: params.pendingWebProductOps.length,
-    webOrders: params.pendingWebOrderOps.length,
-  };
-
-  const items: PendingSyncSummaryItem[] = [
-    ...params.pendingOps.map((op) => ({
-      id: op.id,
-      collection: 'customers' as const,
-      type: op.type,
-      docId: op.customerId,
-      label: op.record?.name || `عميل (${op.customerId})`,
-      queuedAt: op.queuedAt || 0,
-    })),
-    ...params.pendingPriceOps.map((op) => ({
-      id: op.id,
-      collection: 'prices' as const,
-      type: op.type,
-      docId: op.priceId,
-      label: op.item?.name || `صنف سعر (${op.priceId})`,
-      queuedAt: op.queuedAt || 0,
-    })),
-    ...params.pendingRepairOps.map((op) => ({
-      id: op.id,
-      collection: 'repairs' as const,
-      type: op.type,
-      docId: op.repairId,
-      label: op.record?.name || `تصليح (${op.repairId})`,
-      queuedAt: op.queuedAt || 0,
-    })),
-    ...params.pendingWebProductOps.map((op) => ({
-      id: op.id,
-      collection: 'webProducts' as const,
-      type: op.type,
-      docId: op.productId,
-      label: op.product?.name || `منتج موقع (${op.productId})`,
-      queuedAt: op.queuedAt || 0,
-    })),
-    ...params.pendingWebOrderOps.map((op) => ({
-      id: op.id,
-      collection: 'webOrders' as const,
-      type: op.type,
-      docId: op.orderId,
-      label: op.order?.customerName || op.orderCode || `طلب موقع (${op.orderId})`,
-      queuedAt: op.queuedAt || 0,
-    })),
-  ].sort((a, b) => b.queuedAt - a.queuedAt);
-
-  return {
-    total:
-      counts.customers +
-      counts.prices +
-      counts.repairs +
-      counts.webProducts +
-      counts.webOrders,
-    counts,
-    items,
-  };
-}
-
-export function formatSyncRelativeAge(timestampMs: number | null, nowMs = Date.now()): string {
-  if (!timestampMs || !Number.isFinite(timestampMs) || timestampMs <= 0) {
-    return 'لم تتم بعد';
-  }
-  const diffSec = Math.max(0, Math.floor((nowMs - timestampMs) / 1000));
-  if (diffSec < 15) return 'الآن';
-  if (diffSec < 60) return `منذ ${diffSec} ثانية`;
-  const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return diffMin === 1 ? 'منذ دقيقة واحدة' : `منذ ${diffMin} دقيقة`;
-  const diffHours = Math.floor(diffMin / 60);
-  if (diffHours < 24) return diffHours === 1 ? 'منذ ساعة واحدة' : `منذ ${diffHours} ساعة`;
-  const diffDays = Math.floor(diffHours / 24);
-  return diffDays === 1 ? 'منذ يوم واحد' : `منذ ${diffDays} يوم`;
-}
-
 
 
 

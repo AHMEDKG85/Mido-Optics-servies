@@ -4,7 +4,6 @@ import {
   advanceHist,
   applyCustomerDeliverySettlement,
   applyRepairDeliverySettlement,
-  buildPendingSyncBreakdown,
   buildReceiptImageFilename,
   buildReceiptShareSummary,
   buildRepairStageWhatsAppDispatch,
@@ -22,8 +21,6 @@ import {
   calculateRepairStats,
   checkEyeLensAvailability,
   collectPickupReminders,
-  collectUnsyncedPreSignInRecords,
-  diagnoseFirestoreSyncError,
   filterArchivedOrders,
   filterPriceItems,
   filterRepairs,
@@ -31,7 +28,6 @@ import {
   filterWebProducts,
   formatEgyptianWhatsAppPhone,
   formatFirebaseAuthError,
-  formatSyncRelativeAge,
   getPickupUrgency,
   inferExpectedPolarity,
   mapWebOrderToCustomerInput,
@@ -45,7 +41,6 @@ import {
   normalizeWebOrder,
   normalizeWebProduct,
   normalizeWebProductCategory,
-  parseFirestoreSyncErrorEntry,
   parseLensInventoryBackupJson,
   renderReadyPickupMessage,
   renderWhatsAppMessage,
@@ -55,7 +50,6 @@ import {
   sanitizeProductColors,
   sanitizeWebsiteUrl,
   STARTER_PRICE_ITEMS,
-  summarizeStorefrontCatalogCounts,
 } from './optics';
 import type { CustomerRecord, PriceItem, RepairRecord, WebOrder, WebProduct } from '../types/optics';
 
@@ -598,7 +592,7 @@ test('sanitizeFramePhoto and normalizePriceItem preserve valid compressed frame 
   assert.equal(lensIgnoringPhoto.photo, '');
 });
 
-test('normalizeCustomerRecord preserves add power, ipd, and distance/reading usageType', () => {
+test('normalizeCustomerRecord preserves add power and distance/reading usageType', () => {
   const rec = normalizeCustomerRecord({
     id: 'cust_add_1',
     name: 'ماجد سمير',
@@ -607,12 +601,10 @@ test('normalizeCustomerRecord preserves add power, ipd, and distance/reading usa
     r: ['-1.00', '-', '-'],
     l: ['-1.25', '-0.50', '90'],
     add: '+2.00',
-    ipd: '63 mm',
     usageType: 'reading',
   });
   assert.ok(rec);
   assert.equal(rec.add, '+2.00');
-  assert.equal(rec.ipd, '63 mm');
   assert.equal(rec.usageType, 'reading');
 
   const fallback = normalizeCustomerRecord({
@@ -623,7 +615,6 @@ test('normalizeCustomerRecord preserves add power, ipd, and distance/reading usa
   assert.ok(fallback);
   assert.equal(fallback.usageType, '');
   assert.equal(fallback.add, '');
-  assert.equal(fallback.ipd, '');
 });
 
 test('applyCustomerDeliverySettlement settles remaining balance to خالص and updates stats revenue', () => {
@@ -742,8 +733,6 @@ test('buildReceiptShareSummary includes tracking link and totals for customers a
       photo: '',
       r: ['-1.50', '-', '-'],
       l: ['-1.25', '-', '-'],
-      add: '+1.50',
-      ipd: '62 mm',
       usageType: 'distance',
       status: 0,
       hist: [1],
@@ -755,8 +744,6 @@ test('buildReceiptShareSummary includes tracking link and totals for customers a
     trackingUrl: 'https://mido-optics.web.app/#track-tok99881',
   });
   assert.match(custSummary, /سارة محمود/);
-  assert.match(custSummary, /ADD: \+1\.50/);
-  assert.match(custSummary, /IPD: 62 mm/);
   assert.match(custSummary, /المتبقي: 500 جنيه/);
   assert.match(custSummary, /https:\/\/mido-optics\.web\.app\/#track-tok99881/);
 
@@ -892,7 +879,6 @@ test('mapWebProductToStorefrontProduct and mapWebProductToStorefrontLens produce
     updatedAtMs: 2000,
   };
   const mappedLens = mapWebProductToStorefrontLens(activeLens);
-  assert.equal(mappedLens.docId, `lens-${mappedLens.id}`);
   assert.equal(mappedLens.published, true);
   assert.equal(mappedLens.price, 550);
   assert.deepEqual(mappedLens.details, ['حماية الشاشات', 'ضد الانعكاس']);
@@ -955,7 +941,6 @@ test('normalizeWebOrder, filterWebOrders, and mapWebOrderToCustomerInput preserv
   assert.deepEqual(custInput.r, ['-1.50', '-0.50', '90']);
   assert.deepEqual(custInput.l, ['-1.75', '-0.25', '85']);
   assert.equal(custInput.add, '+1.50');
-  assert.equal(custInput.ipd, '63');
   assert.equal(custInput.usageType, 'reading');
 
   const secondOrder: WebOrder = {
@@ -970,152 +955,6 @@ test('normalizeWebOrder, filterWebOrders, and mapWebOrderToCustomerInput preserv
   assert.equal(filterWebOrders([normalized, secondOrder], 'pending').length, 1);
   assert.equal(filterWebOrders([normalized, secondOrder], 'all', 'نهى')[0]?.orderCode, 'MDO-2046');
   assert.equal(filterWebOrders([normalized, secondOrder], 'all', '')[0]?.orderCode, 'MDO-2046');
-});
-
-test('collectUnsyncedPreSignInRecords uploads local-only records even when server is non-empty without resurrecting deleted cloud records', () => {
-  const localRecords = [
-    { id: 'c_pre_1', ownerId: undefined },
-    { id: 'c_deleted_elsewhere', ownerId: 'uid_abc' },
-    { id: 'c_already_on_server', ownerId: undefined },
-    { id: 'c_already_queued', ownerId: undefined },
-  ];
-  const serverKnownIds = new Set(['c_already_on_server']);
-  const pendingOps = [{ type: 'upsert' as const, customerId: 'c_already_queued' }];
-
-  const result = collectUnsyncedPreSignInRecords({
-    localRecords,
-    serverKnownIds,
-    pendingOps,
-    getPendingId: (op) => op.customerId,
-  });
-
-  assert.deepEqual(
-    result.map((r) => r.id),
-    ['c_pre_1']
-  );
-});
-
-test('summarizeStorefrontCatalogCounts reflects local published frames and lenses accurately alongside optional cloud counts', () => {
-  const products: WebProduct[] = [
-    {
-      id: 'wp_frame_1',
-      name: 'فريم تيتانيوم',
-      category: 'medical_glasses',
-      price: 1200,
-      colors: ['أسود'],
-      available: true,
-      notes: '',
-      photo: '',
-      createdAtMs: 1000,
-      updatedAtMs: 1000,
-    },
-    {
-      id: 'wp_sun_off',
-      name: 'شمسية غير متوفرة',
-      category: 'sunglasses',
-      price: 900,
-      colors: ['بني'],
-      available: false,
-      notes: '',
-      photo: '',
-      createdAtMs: 1000,
-      updatedAtMs: 1000,
-    },
-    {
-      id: 'wp_lens_1',
-      name: 'عدسة بلو كت',
-      category: 'lenses',
-      price: 550,
-      colors: [],
-      available: true,
-      notes: '',
-      photo: '',
-      createdAtMs: 1000,
-      updatedAtMs: 1000,
-    },
-  ];
-
-  const counts = summarizeStorefrontCatalogCounts(products, {
-    publishedProductsCount: 0,
-    publishedLensesCount: 0,
-  });
-  assert.equal(counts.publishedProductsCount, 1);
-  assert.equal(counts.publishedLensesCount, 1);
-
-  const cloudHigher = summarizeStorefrontCatalogCounts(products, {
-    publishedProductsCount: 5,
-    publishedLensesCount: 3,
-  });
-  assert.equal(cloudHigher.publishedProductsCount, 5);
-  assert.equal(cloudHigher.publishedLensesCount, 3);
-});
-
-test('parseFirestoreSyncErrorEntry and diagnoseFirestoreSyncError extract structured FirestoreErrorInfo and pinpoint root causes', () => {
-  const structuredJson = JSON.stringify({
-    error: 'Missing or insufficient permissions.',
-    operationType: 'delete',
-    path: 'customers/1796004146828_6bjk',
-    authInfo: {
-      userId: 'uid_abc123',
-      email: 'ahmed@example.com',
-      emailVerified: true,
-    },
-  });
-
-  const parsedDelete = parseFirestoreSyncErrorEntry({
-    err: new Error(structuredJson),
-    source: 'flush',
-    timestamp: 1_764_500_000_000,
-    id: 'err_1',
-  });
-  assert.equal(parsedDelete.operationType, 'delete');
-  assert.equal(parsedDelete.path, 'customers/1796004146828_6bjk');
-  assert.equal(parsedDelete.authEmail, 'ahmed@example.com');
-  assert.equal(parsedDelete.emailVerified, true);
-  assert.match(parsedDelete.diagnosis, /حذف/);
-  assert.ok(parsedDelete.rawJson);
-
-  const writeDiag = diagnoseFirestoreSyncError({
-    message: 'Missing or insufficient permissions.',
-    operationType: 'write',
-    path: 'customers/c_123',
-    emailVerified: true,
-    authUid: 'uid_abc123',
-  });
-  assert.match(writeDiag, /ipd|firestore\.rules/);
-
-  const unverifiedDiag = diagnoseFirestoreSyncError({
-    message: 'PERMISSION_DENIED',
-    operationType: 'write',
-    path: 'customers/c_123',
-    emailVerified: false,
-    authUid: 'uid_abc123',
-  });
-  assert.match(unverifiedDiag, /email_verified/);
-});
-
-test('buildPendingSyncBreakdown and formatSyncRelativeAge aggregate queued operations across collections', () => {
-  const breakdown = buildPendingSyncBreakdown({
-    pendingOps: [
-      { id: 'op1', type: 'delete', customerId: 'c1', queuedAt: 1000 },
-      { id: 'op2', type: 'upsert', customerId: 'c2', queuedAt: 3000 },
-    ],
-    pendingPriceOps: [{ id: 'p1', type: 'upsert', priceId: 'pr1', queuedAt: 2000 }],
-    pendingRepairOps: [],
-    pendingWebProductOps: [{ id: 'wp1', type: 'upsert', productId: 'w1', queuedAt: 4000 }],
-    pendingWebOrderOps: [],
-  });
-
-  assert.equal(breakdown.total, 4);
-  assert.equal(breakdown.counts.customers, 2);
-  assert.equal(breakdown.counts.prices, 1);
-  assert.equal(breakdown.counts.webProducts, 1);
-  assert.equal(breakdown.items[0].id, 'wp1');
-  assert.equal(breakdown.items[3].id, 'op1');
-
-  assert.equal(formatSyncRelativeAge(null, 10_000), 'لم تتم بعد');
-  assert.equal(formatSyncRelativeAge(95_000, 100_000), 'الآن');
-  assert.equal(formatSyncRelativeAge(100_000, 220_000), 'منذ 2 دقيقة');
 });
 
 
