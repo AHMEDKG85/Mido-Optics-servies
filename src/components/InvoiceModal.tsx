@@ -436,9 +436,13 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                     </tr>
                   </tbody>
                 </table>
-                {customer.add && (
-                  <div className="text-center font-mono-num text-[11px] font-bold text-slate-800" dir="ltr">
-                    ADD (L): {customer.add}
+                {(customer.add || customer.ipd) && (
+                  <div
+                    className="text-center font-mono-num text-[11px] font-bold text-slate-800 flex items-center justify-center gap-3"
+                    dir="ltr"
+                  >
+                    {customer.add && <span>ADD (L): {customer.add}</span>}
+                    {customer.ipd && <span>IPD: {customer.ipd}</span>}
                   </div>
                 )}
               </div>

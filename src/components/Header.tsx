@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Activity,
   Archive,
   BarChart3,
   ChevronDown,
@@ -23,6 +24,7 @@ interface HeaderProps {
   onAddCustomer: () => void;
   shopName: string;
   pendingWebOrdersCount?: number;
+  syncIssuesCount?: number;
 }
 
 interface NavItemDef {
@@ -77,6 +79,13 @@ const MENU_NAV_ITEMS: NavItemDef[] = [
     icon: BarChart3,
   },
   {
+    id: 'sync-status',
+    label: 'تشخيص وحالة المزامنة',
+    shortLabel: 'المزامنة',
+    subtitle: 'آخر مزامنة ناجحة، التعديلات المعلقة وسجل أخطاء Firestore',
+    icon: Activity,
+  },
+  {
     id: 'web-control',
     label: 'لوحة التحكم للموقع',
     shortLabel: 'لوحة الموقع',
@@ -92,6 +101,7 @@ export const Header: React.FC<HeaderProps> = ({
   onAddCustomer,
   shopName,
   pendingWebOrdersCount = 0,
+  syncIssuesCount = 0,
 }) => {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuContainerRef = useRef<HTMLDivElement | null>(null);
@@ -269,8 +279,13 @@ export const Header: React.FC<HeaderProps> = ({
                             <Icon className="w-4 h-4" />
                           </span>
                           <span className="min-w-0 flex-1">
-                            <span className="block text-xs sm:text-sm font-bold leading-tight">
-                              {item.label}
+                            <span className="flex items-center justify-between gap-2 text-xs sm:text-sm font-bold leading-tight">
+                              <span>{item.label}</span>
+                              {item.id === 'sync-status' && syncIssuesCount > 0 && (
+                                <span className="min-w-[18px] h-[18px] px-1 rounded-md bg-rose-600 text-white text-[10px] font-extrabold inline-flex items-center justify-center tabular-nums">
+                                  {syncIssuesCount}
+                                </span>
+                              )}
                             </span>
                             {item.subtitle && (
                               <span className="block text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { User } from 'firebase/auth';
 import {
+  Activity,
   AlertCircle,
   Cloud,
   CloudOff,
@@ -25,11 +26,13 @@ interface SyncToolbarProps {
   syncError: string | null;
   authError: AuthErrorSummary | null;
   pendingCount: number;
+  errorLogsCount?: number;
   theme: 'light' | 'dark';
   onToggleTheme: () => void;
   onSignIn: () => Promise<void>;
   onSignOut: () => Promise<void>;
   onManualSync: () => Promise<void>;
+  onOpenSyncStatus?: () => void;
   onDismissAuthError: () => void;
   onToast: (msg: string) => void;
 }
@@ -40,17 +43,33 @@ export const SyncToolbar: React.FC<SyncToolbarProps> = ({
   syncError,
   authError,
   pendingCount,
+  errorLogsCount = 0,
   theme,
   onToggleTheme,
   onSignIn,
   onSignOut,
   onManualSync,
+  onOpenSyncStatus,
   onDismissAuthError,
   onToast,
 }) => {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showIOSGuide, setShowIOSGuide] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
+  const [manualSyncing, setManualSyncing] = useState(false);
+
+  const handleManualSyncClick = async () => {
+    if (manualSyncing) return;
+    setManualSyncing(true);
+    try {
+      await onManualSync();
+      onToast('تمت مراجعة ومزامنة البيانات مع السحابة');
+    } catch {
+      onToast('تعذر إتمام المزامنة، أعد المحاولة');
+    } finally {
+      setManualSyncing(false);
+    }
+  };
 
   const handleCopyHostname = async (hostname: string) => {
     try {
@@ -128,13 +147,36 @@ export const SyncToolbar: React.FC<SyncToolbarProps> = ({
               className={`w-4 h-4 shrink-0 ${syncState === 'syncing' ? 'animate-spin' : ''}`}
             />
             <span>{syncInfo.text}</span>
-            {user && pendingCount > 0 && syncState !== 'offline' && (
+            {user && syncState !== 'offline' && (
               <button
                 type="button"
-                onClick={() => void onManualSync()}
-                className="underline hover:opacity-80 font-semibold cursor-pointer whitespace-nowrap"
+                disabled={manualSyncing || syncState === 'syncing'}
+                onClick={() => void handleManualSyncClick()}
+                className="inline-flex items-center gap-1 underline hover:opacity-80 disabled:opacity-50 font-semibold cursor-pointer whitespace-nowrap"
               >
-                مزامنة الآن
+                <RefreshCw className={`w-3 h-3 ${manualSyncing ? 'animate-spin' : ''}`} />
+                <span>{manualSyncing ? 'جاري المزامنة...' : 'مزامنة الآن'}</span>
+              </button>
+            )}
+            {onOpenSyncStatus && (
+              <button
+                type="button"
+                onClick={onOpenSyncStatus}
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                  syncState === 'error' || errorLogsCount > 0
+                    ? 'border-rose-300 dark:border-rose-700 bg-rose-100/80 dark:bg-rose-950/50 text-rose-800 dark:text-rose-200 hover:bg-rose-200/80'
+                    : pendingCount > 0
+                    ? 'border-amber-300 dark:border-amber-700 bg-amber-100/70 dark:bg-amber-950/40 text-amber-800 dark:text-amber-200 hover:bg-amber-200/70'
+                    : 'border-slate-300/80 dark:border-slate-700 bg-white/80 dark:bg-[#192b3b] text-slate-700 dark:text-slate-200 hover:border-[#c9a24b]'
+                }`}
+              >
+                <Activity className="w-3 h-3 shrink-0" />
+                <span>التشخيص</span>
+                {(errorLogsCount > 0 || pendingCount > 0) && (
+                  <span className="tabular-nums">
+                    ({errorLogsCount > 0 ? `${errorLogsCount} خطأ` : `${pendingCount} معلق`})
+                  </span>
+                )}
               </button>
             )}
           </div>
@@ -225,6 +267,16 @@ export const SyncToolbar: React.FC<SyncToolbarProps> = ({
               </div>
 
               <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {onOpenSyncStatus && (
+                  <button
+                    type="button"
+                    onClick={onOpenSyncStatus}
+                    className="min-h-[34px] px-3 py-1 rounded-lg bg-rose-700 hover:bg-rose-800 text-white font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Activity className="w-3.5 h-3.5" />
+                    <span>فتح تشخيص المزامنة</span>
+                  </button>
+                )}
                 {authError?.isUnauthorizedDomain && (
                   <a
                     href={`https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/settings`}

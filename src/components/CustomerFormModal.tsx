@@ -47,6 +47,7 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
   const [lc, setLc] = useState('');
   const [la, setLa] = useState('');
   const [addPower, setAddPower] = useState('');
+  const [ipd, setIpd] = useState('');
   const [usageType, setUsageType] = useState<UsageType>('');
   const [clockText, setClockText] = useState('');
   const [photoFromPriceList, setPhotoFromPriceList] = useState(false);
@@ -79,6 +80,7 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
       setLc(editingCustomer.l[1] === '-' ? '' : editingCustomer.l[1]);
       setLa(editingCustomer.l[2] === '-' ? '' : editingCustomer.l[2]);
       setAddPower(editingCustomer.add || '');
+      setIpd(editingCustomer.ipd || '');
       setUsageType(editingCustomer.usageType || '');
       setClockText(formatArabicDateTime(editingCustomer.date));
       return;
@@ -100,6 +102,7 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
     setLc('');
     setLa('');
     setAddPower('');
+    setIpd('');
     setUsageType('');
 
     const updateClock = () =>
@@ -256,6 +259,7 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
       r: [rs.trim() || '-', rc.trim() || '-', ra.trim() || '-'],
       l: [ls.trim() || '-', lc.trim() || '-', la.trim() || '-'],
       add: addPower.trim(),
+      ipd: ipd.trim(),
       usageType,
       pickupDate: editingCustomer?.pickupDate || '',
     });
@@ -692,8 +696,8 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
               ))}
             </div>
 
-            {/* Small ADD field directly under Left Eye */}
-            <div className="mt-2.5 flex items-center justify-end gap-2.5" dir="ltr">
+            {/* Small ADD & IPD fields directly under Left Eye */}
+            <div className="mt-2.5 flex flex-wrap items-center justify-end gap-2.5" dir="ltr">
               <div className="w-28 sm:w-32">
                 <label
                   htmlFor="l-add"
@@ -707,6 +711,22 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
                   placeholder="+0.00"
                   value={addPower}
                   onChange={(e) => setAddPower(e.target.value)}
+                  className="w-full min-h-[38px] px-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0d1722] text-center font-mono-num text-xs focus:outline-none focus:border-[#c9a24b]"
+                />
+              </div>
+              <div className="w-28 sm:w-32">
+                <label
+                  htmlFor="l-ipd"
+                  className="block text-center text-[11px] font-bold text-[#8f6c1e] dark:text-[#e8cf8b] mb-1"
+                >
+                  IPD
+                </label>
+                <input
+                  id="l-ipd"
+                  maxLength={16}
+                  placeholder="62"
+                  value={ipd}
+                  onChange={(e) => setIpd(e.target.value)}
                   className="w-full min-h-[38px] px-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0d1722] text-center font-mono-num text-xs focus:outline-none focus:border-[#c9a24b]"
                 />
               </div>

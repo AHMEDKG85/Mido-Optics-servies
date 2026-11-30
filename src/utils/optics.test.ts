@@ -592,7 +592,7 @@ test('sanitizeFramePhoto and normalizePriceItem preserve valid compressed frame 
   assert.equal(lensIgnoringPhoto.photo, '');
 });
 
-test('normalizeCustomerRecord preserves add power and distance/reading usageType', () => {
+test('normalizeCustomerRecord preserves add power, ipd, and distance/reading usageType', () => {
   const rec = normalizeCustomerRecord({
     id: 'cust_add_1',
     name: 'ماجد سمير',
@@ -601,10 +601,12 @@ test('normalizeCustomerRecord preserves add power and distance/reading usageType
     r: ['-1.00', '-', '-'],
     l: ['-1.25', '-0.50', '90'],
     add: '+2.00',
+    ipd: '63',
     usageType: 'reading',
   });
   assert.ok(rec);
   assert.equal(rec.add, '+2.00');
+  assert.equal(rec.ipd, '63');
   assert.equal(rec.usageType, 'reading');
 
   const fallback = normalizeCustomerRecord({
@@ -615,6 +617,7 @@ test('normalizeCustomerRecord preserves add power and distance/reading usageType
   assert.ok(fallback);
   assert.equal(fallback.usageType, '');
   assert.equal(fallback.add, '');
+  assert.equal(fallback.ipd, '');
 });
 
 test('applyCustomerDeliverySettlement settles remaining balance to خالص and updates stats revenue', () => {
@@ -941,6 +944,7 @@ test('normalizeWebOrder, filterWebOrders, and mapWebOrderToCustomerInput preserv
   assert.deepEqual(custInput.r, ['-1.50', '-0.50', '90']);
   assert.deepEqual(custInput.l, ['-1.75', '-0.25', '85']);
   assert.equal(custInput.add, '+1.50');
+  assert.equal(custInput.ipd, '63');
   assert.equal(custInput.usageType, 'reading');
 
   const secondOrder: WebOrder = {

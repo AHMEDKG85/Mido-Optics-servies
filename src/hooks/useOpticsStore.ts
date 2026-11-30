@@ -79,6 +79,7 @@ import {
   sanitizeEyeTuple,
   sanitizeFramePhoto,
   sanitizeId,
+  sanitizeIpd,
   sanitizePickupDate,
   sanitizeProductColors,
   sanitizeToken,
@@ -365,6 +366,7 @@ export interface CustomerInput {
   r: [string, string, string];
   l: [string, string, string];
   add?: string;
+  ipd?: string;
   usageType?: UsageType;
   pickupDate: string;
 }
@@ -538,6 +540,7 @@ export function useOpticsStore() {
       const safeR = sanitizeEyeTuple(record.r);
       const safeL = sanitizeEyeTuple(record.l);
       const safeAdd = sanitizeAddPower(record.add);
+      const safeIpd = sanitizeIpd(record.ipd);
       const safeUsageType = normalizeUsageType(record.usageType);
       const safeStatus = Math.max(0, Math.min(4, Math.trunc(record.status || 0)));
       const rawHist = Array.isArray(record.hist) ? record.hist.slice(0, 5) : [Date.now()];
@@ -573,6 +576,7 @@ export function useOpticsStore() {
           r: safeR,
           l: safeL,
           add: safeAdd,
+          ipd: safeIpd,
           usageType: safeUsageType,
           status: safeStatus,
           hist: safeHist,
@@ -597,6 +601,7 @@ export function useOpticsStore() {
           r: safeR,
           l: safeL,
           add: safeAdd,
+          ipd: safeIpd,
           usageType: safeUsageType,
           status: safeStatus,
           hist: safeHist,
@@ -628,6 +633,7 @@ export function useOpticsStore() {
           r: safeR,
           l: safeL,
           add: safeAdd,
+          ipd: safeIpd,
           usageType: safeUsageType,
           s: safeStatus,
           h: safeHist,
@@ -650,6 +656,7 @@ export function useOpticsStore() {
           r: safeR,
           l: safeL,
           add: safeAdd,
+          ipd: safeIpd,
           usageType: safeUsageType,
           s: safeStatus,
           h: safeHist,
@@ -1686,6 +1693,7 @@ export function useOpticsStore() {
             r: sanitizeEyeTuple(input.r),
             l: sanitizeEyeTuple(input.l),
             add: sanitizeAddPower(input.add),
+            ipd: sanitizeIpd(input.ipd),
             usageType: normalizeUsageType(input.usageType),
             pickupDate: sanitizePickupDate(input.pickupDate),
           }
@@ -1705,6 +1713,7 @@ export function useOpticsStore() {
             r: sanitizeEyeTuple(input.r),
             l: sanitizeEyeTuple(input.l),
             add: sanitizeAddPower(input.add),
+            ipd: sanitizeIpd(input.ipd),
             usageType: normalizeUsageType(input.usageType),
             status: 0,
             hist: [Date.now()],

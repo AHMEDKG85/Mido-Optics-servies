@@ -340,6 +340,10 @@ export function sanitizeAddPower(raw: unknown): string {
   return String(raw ?? '').trim().slice(0, 16);
 }
 
+export function sanitizeIpd(raw: unknown): string {
+  return String(raw ?? '').trim().slice(0, 16);
+}
+
 export function normalizeUsageType(raw: unknown): UsageType {
   if (raw === 'distance' || raw === 'reading') {
     return raw;
@@ -382,6 +386,7 @@ export function normalizeCustomerRecord(raw: unknown): CustomerRecord | null {
     r: sanitizeEyeTuple(obj.r),
     l: sanitizeEyeTuple(obj.l),
     add: sanitizeAddPower(obj.add),
+    ipd: sanitizeIpd(obj.ipd),
     usageType: normalizeUsageType(obj.usageType),
     status: statusNum,
     hist,
@@ -2193,6 +2198,7 @@ export function mapWebOrderToCustomerInput(order: WebOrder): {
   r: [string, string, string];
   l: [string, string, string];
   add: string;
+  ipd: string;
   usageType: UsageType;
   pickupDate: string;
 } {
@@ -2220,6 +2226,7 @@ export function mapWebOrderToCustomerInput(order: WebOrder): {
     ? [rx.os.sph || '-', rx.os.cyl || '-', rx.os.axis || '-']
     : ['-', '-', '-'];
   const add = sanitizeAddPower(rx?.os.add || rx?.od.add || '');
+  const ipd = sanitizeIpd(rx?.ipd || '');
 
   const photo =
     order.items
@@ -2239,6 +2246,7 @@ export function mapWebOrderToCustomerInput(order: WebOrder): {
     r,
     l,
     add,
+    ipd,
     usageType: add ? 'reading' : '',
     pickupDate: '',
   };

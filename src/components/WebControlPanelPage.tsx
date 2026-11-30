@@ -41,6 +41,8 @@ import {
   WEB_COLOR_PRESETS,
   WEB_PRODUCT_CATEGORIES,
 } from '../utils/optics';
+import { StorefrontCatalogEditor } from './StorefrontCatalogEditor';
+import { StorefrontContentEditor } from './StorefrontContentEditor';
 
 export interface StorefrontSyncStatusInfo {
   state: 'idle' | 'syncing' | 'ok' | 'partial' | 'error';
@@ -128,6 +130,7 @@ export const WebControlPanelPage: React.FC<WebControlPanelPageProps> = ({
   );
   const [search, setSearch] = useState('');
   const [syncingAll, setSyncingAll] = useState(false);
+  const [externalEditorsOpen, setExternalEditorsOpen] = useState(false);
 
   // Storefront link bar
   const [websiteUrlDraft, setWebsiteUrlDraft] = useState(
@@ -383,6 +386,20 @@ export const WebControlPanelPage: React.FC<WebControlPanelPageProps> = ({
           >
             حفظ الرابط
           </button>
+          <a
+            href="/shop"
+            className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shadow-xs"
+          >
+            <Globe className="w-3.5 h-3.5" />
+            <span>فتح واجهة المتجر</span>
+          </a>
+          <a
+            href="/shop/login"
+            className="min-h-[38px] px-3.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#101c28] hover:border-[#c9a24b] text-slate-700 dark:text-slate-200 text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap"
+          >
+            <LogIn className="w-3.5 h-3.5 text-[#c9a24b]" />
+            <span>صفحة دخول العملاء</span>
+          </a>
           {savedWebsiteUrl && (
             <a
               href={savedWebsiteUrl}
@@ -390,7 +407,7 @@ export const WebControlPanelPage: React.FC<WebControlPanelPageProps> = ({
               rel="noopener noreferrer"
               className="min-h-[38px] px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap"
             >
-              <span>معاينة الموقع</span>
+              <span>الموقع الخارجي</span>
               <ExternalLink className="w-3.5 h-3.5" />
             </a>
           )}
@@ -400,25 +417,22 @@ export const WebControlPanelPage: React.FC<WebControlPanelPageProps> = ({
         <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2.5">
             <div className="flex flex-wrap items-center gap-2 text-xs">
-              {storefrontUser ? (
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 font-bold">
-                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                  <span>متصل بإدارة المتجر:</span>
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 font-bold">
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                <span>مربوط مباشرة بواجهة المتجر (/shop)</span>
+              </span>
+              {storefrontUser && (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-[#101c28] text-slate-700 dark:text-slate-300 font-semibold">
                   <span dir="ltr" className="max-w-[160px] truncate">
-                    {storefrontUser.email || 'متصل'}
+                    {storefrontUser.email || 'متصل بالسحابة'}
                   </span>
-                </span>
-              ) : (
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300 font-bold">
-                  <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                  <span>للمزامنة الفورية مع الموقع اربط حساب إدارة المتجر</span>
                 </span>
               )}
 
               {(typeof storefrontSyncStatus?.publicProductsCount === 'number' ||
                 typeof storefrontSyncStatus?.publicLensesCount === 'number') && (
                 <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
-                  المعروض بالموقع الآن: {storefrontSyncStatus.publicProductsCount ?? 0} نظارة/إكسسوار ·{' '}
+                  المعروض بالسحابة: {storefrontSyncStatus.publicProductsCount ?? 0} نظارة/إكسسوار ·{' '}
                   {storefrontSyncStatus.publicLensesCount ?? 0} عدسة
                 </span>
               )}
@@ -445,6 +459,15 @@ export const WebControlPanelPage: React.FC<WebControlPanelPageProps> = ({
                 </button>
               )}
 
+              <button
+                type="button"
+                onClick={() => setExternalEditorsOpen((prev) => !prev)}
+                className="min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#101c28] hover:border-[#c9a24b] text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Globe className="w-3.5 h-3.5 text-[#c9a24b]" />
+                <span>{externalEditorsOpen ? 'إخفاء محرر الموقع الخارجي' : 'تحرير محتوى الموقع الخارجي'}</span>
+              </button>
+
               {storefrontUser
                 ? onSignOutStorefront && (
                     <button
@@ -453,25 +476,25 @@ export const WebControlPanelPage: React.FC<WebControlPanelPageProps> = ({
                       className="min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#101c28] hover:border-rose-400 text-slate-600 dark:text-slate-300 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                     >
                       <LogOut className="w-3.5 h-3.5" />
-                      <span>فصل المتجر</span>
+                      <span>فصل السحابة</span>
                     </button>
                   )
                 : onSignInStorefront && (
                     <button
                       type="button"
                       onClick={() => void onSignInStorefront()}
-                      className="min-h-[38px] px-3.5 py-1.5 rounded-xl border border-[#c9a24b] bg-[#f9f3e3] dark:bg-[#1f2b36] hover:bg-[#f2e7ca] text-[#8f6c1e] dark:text-[#e8cf8b] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                      className="min-h-[38px] px-3.5 py-1.5 rounded-xl border border-[#c9a24b]/60 bg-[#f9f3e3] dark:bg-[#1f2b36] hover:bg-[#f2e7ca] text-[#8f6c1e] dark:text-[#e8cf8b] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                     >
                       <LogIn className="w-3.5 h-3.5" />
-                      <span>ربط حساب إدارة المتجر</span>
+                      <span>ربط سحابة المتجر (اختياري)</span>
                     </button>
                   )}
             </div>
           </div>
 
           {storefrontSyncStatus?.message && (
-            <p
-              className={`text-xs font-semibold px-3 py-2 rounded-xl border ${
+            <div
+              className={`text-xs font-semibold px-3 py-2.5 rounded-xl border flex flex-wrap items-center justify-between gap-2 ${
                 storefrontSyncStatus.state === 'error'
                   ? 'bg-rose-50 dark:bg-rose-950/35 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300'
                   : storefrontSyncStatus.state === 'ok'
@@ -479,11 +502,26 @@ export const WebControlPanelPage: React.FC<WebControlPanelPageProps> = ({
                   : 'bg-[#f9f3e3]/75 dark:bg-[#1b2936] border-[#c9a24b]/35 text-[#8f6c1e] dark:text-[#e8cf8b]'
               }`}
             >
-              {storefrontSyncStatus.message}
-            </p>
+              <span className="leading-relaxed">{storefrontSyncStatus.message}</span>
+            </div>
           )}
         </div>
       </div>
+
+      {externalEditorsOpen && (
+        <div className="space-y-4">
+          <StorefrontContentEditor
+            websiteUrl={savedWebsiteUrl}
+            storefrontAdminUserId={storefrontUser?.uid}
+            onToast={onToast}
+          />
+          <StorefrontCatalogEditor
+            websiteUrl={savedWebsiteUrl}
+            storefrontAdminUserId={storefrontUser?.uid}
+            onToast={onToast}
+          />
+        </div>
+      )}
 
       {/* Add / Edit Product Form */}
       {formOpen && (

@@ -23,6 +23,7 @@ export interface CustomerRecord {
   r: EyeTuple;
   l: EyeTuple;
   add?: string;
+  ipd?: string;
   usageType?: UsageType;
   status: number;
   hist: Array<number | null>;
@@ -45,6 +46,7 @@ export interface TrackOrderRecord {
   r: EyeTuple;
   l: EyeTuple;
   add?: string;
+  ipd?: string;
   usageType?: UsageType;
   s: number;
   h: Array<number | null>;

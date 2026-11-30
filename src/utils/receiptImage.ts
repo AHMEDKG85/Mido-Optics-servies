@@ -208,13 +208,16 @@ export async function renderThermalReceiptCanvas(params: {
     });
 
     y += rowH * 3;
-    if (customer.add) {
+    if (customer.add || customer.ipd) {
       y += 26;
       ctx.direction = 'ltr';
       ctx.textAlign = 'center';
       ctx.fillStyle = '#000000';
       ctx.font = `bold ${isCompact ? 14 : 17}px monospace`;
-      ctx.fillText(`ADD (L): ${customer.add}`, width / 2, y);
+      const extraParts: string[] = [];
+      if (customer.add) extraParts.push(`ADD (L): ${customer.add}`);
+      if (customer.ipd) extraParts.push(`IPD: ${customer.ipd}`);
+      ctx.fillText(extraParts.join('  |  '), width / 2, y);
     }
 
     y += 18;

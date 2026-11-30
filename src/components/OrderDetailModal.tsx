@@ -220,6 +220,16 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
                     </td>
                   </tr>
                 )}
+                {customer.ipd && (
+                  <tr className="bg-[#f3f9fd]/70 dark:bg-[#1b3042]/40">
+                    <td className="py-1.5 px-2 font-bold text-[#8f6c1e] dark:text-[#e8cf8b]">
+                      IPD
+                    </td>
+                    <td colSpan={3} className="py-1.5 px-2 font-bold">
+                      {customer.ipd}
+                    </td>
+                  </tr>
+                )}
               </tbody>
             </table>
           </div>

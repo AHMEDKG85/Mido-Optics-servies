@@ -272,9 +272,10 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({
                           <span className="text-[#a8832f] dark:text-[#e8cf8b] font-bold">L: </span>
                           {c.l.join(' / ')}
                         </div>
-                        {c.add && (
-                          <div className="text-[10px] font-bold text-slate-600 dark:text-slate-300">
-                            ADD: {c.add}
+                        {(c.add || c.ipd) && (
+                          <div className="text-[10px] font-bold text-slate-600 dark:text-slate-300 flex items-center justify-center gap-2">
+                            {c.add && <span>ADD: {c.add}</span>}
+                            {c.ipd && <span>IPD: {c.ipd}</span>}
                           </div>
                         )}
                       </td>
@@ -483,9 +484,10 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({
                         <span className="text-[#a8832f] dark:text-[#e8cf8b] font-bold">L: </span>
                         {c.l.join(' / ')}
                       </div>
-                      {c.add && (
-                        <div className="text-[11px] font-bold text-[#8f6c1e] dark:text-[#e8cf8b] mt-0.5">
-                          ADD: {c.add}
+                      {(c.add || c.ipd) && (
+                        <div className="text-[11px] font-bold text-[#8f6c1e] dark:text-[#e8cf8b] mt-0.5 flex items-center justify-center gap-2">
+                          {c.add && <span>ADD: {c.add}</span>}
+                          {c.ipd && <span>IPD: {c.ipd}</span>}
                         </div>
                       )}
                     </div>
