@@ -90,13 +90,40 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
-export async function testConnection(): Promise<void> {
+export interface ConnectionTestResult {
+  status: 'connected' | 'offline' | 'error';
+  checkedAt: number;
+  latencyMs: number;
+  message: string;
+}
+
+export async function testConnection(): Promise<ConnectionTestResult> {
+  const startedAt = Date.now();
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
+    return {
+      status: 'connected',
+      checkedAt: Date.now(),
+      latencyMs: Math.max(0, Date.now() - startedAt),
+      message: 'تم الاتصال بخادم Cloud Firestore بنجاح.',
+    };
   } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
+    const rawMsg = error instanceof Error ? error.message : String(error);
+    if (rawMsg.includes('the client is offline')) {
       console.warn('Firestore connection check: operating in offline mode until backend responds.');
+      return {
+        status: 'offline',
+        checkedAt: Date.now(),
+        latencyMs: Math.max(0, Date.now() - startedAt),
+        message: 'العميل غير متصل بالخادم (the client is offline).',
+      };
     }
+    return {
+      status: 'error',
+      checkedAt: Date.now(),
+      latencyMs: Math.max(0, Date.now() - startedAt),
+      message: rawMsg,
+    };
   }
 }
 

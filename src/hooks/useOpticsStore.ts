@@ -18,6 +18,7 @@ import {
   db,
   handleFirestoreError,
   OperationType,
+  testConnection,
 } from '../lib/firebase';
 import { authenticatedStorefrontFetch } from '../lib/storefrontProxy';
 import {
@@ -39,6 +40,7 @@ import {
 import {
   CustomerRecord,
   DEFAULT_WA_TEMPLATE,
+  FirestoreConnectionCheck,
   PendingPriceSyncOp,
   PendingRepairSyncOp,
   PendingSyncOp,
@@ -48,6 +50,8 @@ import {
   PriceItemCategory,
   RepairRecord,
   ShopSettings,
+  SyncCollectionKey,
+  SyncErrorLogEntry,
   SyncState,
   UsageType,
   WebOrder,
@@ -59,8 +63,10 @@ import {
   advanceHist,
   applyCustomerDeliverySettlement,
   applyRepairDeliverySettlement,
+  buildPendingSyncBreakdown,
   buildStorefrontSlug,
   clampNumber,
+  collectUnsyncedPreSignInRecords,
   DEFAULT_STOREFRONT_WEBSITE_URL,
   generateCustomerId,
   generatePriceItemId,
@@ -79,6 +85,7 @@ import {
   normalizeWebOrderStatus,
   normalizeWebProduct,
   normalizeWebProductCategory,
+  parseFirestoreSyncErrorEntry,
   SAMPLE_CUSTOMERS,
   SAMPLE_REPAIRS,
   sanitizeAddPower,
@@ -91,6 +98,7 @@ import {
   sanitizeToken,
   sanitizeWebsiteUrl,
   STARTER_PRICE_ITEMS,
+  summarizeStorefrontCatalogCounts,
 } from '../utils/optics';
 import { useOnlineStatus } from './useOnlineStatus';
 
@@ -107,6 +115,50 @@ const STORAGE_WEB_ORDERS_KEY = 'mido_web_orders_v1';
 const STORAGE_DELETED_WEB_ORDER_CODES_KEY = 'mido_deleted_web_order_codes_v1';
 const STORAGE_PENDING_WEB_ORDERS_KEY = 'mido_pending_web_order_ops_v1';
 const STORAGE_SETTINGS_KEY = 'mido_settings_v1';
+const STORAGE_LAST_SYNC_AT_KEY = 'mido_last_sync_at_v1';
+const STORAGE_SYNC_ERROR_LOGS_KEY = 'mido_sync_error_logs_v1';
+const MAX_SYNC_ERROR_LOGS = 50;
+
+function readLastSyncAt(): number | null {
+  try {
+    const raw = localStorage.getItem(STORAGE_LAST_SYNC_AT_KEY);
+    if (!raw) return null;
+    const num = Number(raw);
+    return Number.isFinite(num) && num > 0 ? num : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeLastSyncAt(ts: number): void {
+  try {
+    localStorage.setItem(STORAGE_LAST_SYNC_AT_KEY, String(ts));
+  } catch {
+    // Ignore storage quota errors gracefully
+  }
+}
+
+function readSyncErrorLogs(): SyncErrorLogEntry[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_SYNC_ERROR_LOGS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.slice(0, MAX_SYNC_ERROR_LOGS) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeSyncErrorLogs(logs: SyncErrorLogEntry[]): void {
+  try {
+    localStorage.setItem(
+      STORAGE_SYNC_ERROR_LOGS_KEY,
+      JSON.stringify(logs.slice(0, MAX_SYNC_ERROR_LOGS))
+    );
+  } catch {
+    // Ignore storage quota errors gracefully
+  }
+}
 
 const DEFAULT_SETTINGS: ShopSettings = {
   shopName: 'Mido Optics',
@@ -467,6 +519,18 @@ export function useOpticsStore() {
   const [settings, setSettings] = useState<ShopSettings>(() => readLocalSettings());
   const [firestorePendingWrites, setFirestorePendingWrites] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
+  const [lastSuccessfulSyncAt, setLastSuccessfulSyncAt] = useState<number | null>(() =>
+    readLastSyncAt()
+  );
+  const [syncErrorLogs, setSyncErrorLogs] = useState<SyncErrorLogEntry[]>(() =>
+    readSyncErrorLogs()
+  );
+  const [connectionCheck, setConnectionCheck] = useState<FirestoreConnectionCheck>({
+    status: 'unknown',
+    checkedAt: null,
+    latencyMs: null,
+    message: '',
+  });
 
   // Storefront integration live status
   const [storefrontUser, setStorefrontUser] = useState<User | null>(null);
@@ -489,41 +553,75 @@ export function useOpticsStore() {
   const convertedCustomerByOrderCode = useRef<Map<string, string>>(new Map());
   const cleanedDeletedOrderCustomerIds = useRef<Set<string>>(new Set());
   const isFlushing = useRef(false);
+  const pendingFlushRequested = useRef(false);
+  const userRef = useRef<User | null>(user);
+  const isOnlineRef = useRef<boolean>(isOnline);
+  const settingsRef = useRef<ShopSettings>(settings);
+  const customersRef = useRef<CustomerRecord[]>(customers);
+  const priceItemsRef = useRef<PriceItem[]>(priceItems);
+  const repairsRef = useRef<RepairRecord[]>(repairs);
+  const webProductsRef = useRef<WebProduct[]>(webProducts);
+  const webOrdersRef = useRef<WebOrder[]>(webOrders);
+  const pendingOpsRef = useRef<PendingSyncOp[]>(pendingOps);
+  const pendingPriceOpsRef = useRef<PendingPriceSyncOp[]>(pendingPriceOps);
+  const pendingRepairOpsRef = useRef<PendingRepairSyncOp[]>(pendingRepairOps);
+  const pendingWebProductOpsRef = useRef<PendingWebProductSyncOp[]>(pendingWebProductOps);
+  const pendingWebOrderOpsRef = useRef<PendingWebOrderSyncOp[]>(pendingWebOrderOps);
+
+  useEffect(() => {
+    userRef.current = user;
+  }, [user]);
+  useEffect(() => {
+    isOnlineRef.current = isOnline;
+  }, [isOnline]);
+  useEffect(() => {
+    settingsRef.current = settings;
+    writeLocalSettings(settings);
+  }, [settings]);
 
   // Persist local mirror whenever collections/pendingOps/settings change
   useEffect(() => {
+    customersRef.current = customers;
     writeLocalCustomers(customers);
   }, [customers]);
 
   useEffect(() => {
+    pendingOpsRef.current = pendingOps;
     writePendingOps(pendingOps);
   }, [pendingOps]);
 
   useEffect(() => {
+    priceItemsRef.current = priceItems;
     writeLocalPriceItems(priceItems);
   }, [priceItems]);
 
   useEffect(() => {
+    pendingPriceOpsRef.current = pendingPriceOps;
     writePendingPriceOps(pendingPriceOps);
   }, [pendingPriceOps]);
 
   useEffect(() => {
+    repairsRef.current = repairs;
     writeLocalRepairs(repairs);
   }, [repairs]);
 
   useEffect(() => {
+    pendingRepairOpsRef.current = pendingRepairOps;
     writePendingRepairOps(pendingRepairOps);
   }, [pendingRepairOps]);
 
   useEffect(() => {
+    webProductsRef.current = webProducts;
     writeLocalWebProducts(webProducts);
   }, [webProducts]);
 
   useEffect(() => {
+    pendingWebProductOpsRef.current = pendingWebProductOps;
     writePendingWebProductOps(pendingWebProductOps);
   }, [pendingWebProductOps]);
 
   useEffect(() => {
+    webOrdersRef.current = webOrders;
     writeLocalWebOrders(webOrders);
   }, [webOrders]);
 
@@ -545,12 +643,127 @@ export function useOpticsStore() {
   }, []);
 
   useEffect(() => {
+    pendingWebOrderOpsRef.current = pendingWebOrderOps;
     writePendingWebOrderOps(pendingWebOrderOps);
   }, [pendingWebOrderOps]);
 
-  useEffect(() => {
-    writeLocalSettings(settings);
-  }, [settings]);
+  const recordSuccessfulSync = useCallback((ts = Date.now()) => {
+    setLastSuccessfulSyncAt(ts);
+    writeLastSyncAt(ts);
+  }, []);
+
+  const appendSyncErrorLog = useCallback(
+    (params: {
+      err: unknown;
+      source: SyncErrorLogEntry['source'];
+      fallbackOperationType?: string;
+      fallbackPath?: string | null;
+    }): SyncErrorLogEntry => {
+      const active = userRef.current;
+      const entry = parseFirestoreSyncErrorEntry({
+        err: params.err,
+        source: params.source,
+        fallbackOperationType: params.fallbackOperationType,
+        fallbackPath: params.fallbackPath,
+        authFallback: {
+          uid: active?.uid ?? null,
+          email: active?.email ?? null,
+          emailVerified: active?.emailVerified ?? null,
+        },
+      });
+      setSyncErrorLogs((prev) => {
+        const latest = prev[0];
+        if (
+          latest &&
+          latest.source === entry.source &&
+          latest.operationType === entry.operationType &&
+          latest.path === entry.path &&
+          latest.message === entry.message &&
+          entry.timestamp - latest.timestamp < 5_000
+        ) {
+          return prev;
+        }
+        const next = [entry, ...prev].slice(0, MAX_SYNC_ERROR_LOGS);
+        writeSyncErrorLogs(next);
+        return next;
+      });
+      return entry;
+    },
+    []
+  );
+
+  const clearSyncErrorLogs = useCallback(() => {
+    setSyncErrorLogs([]);
+    writeSyncErrorLogs([]);
+    setSyncError(null);
+  }, []);
+
+  const removePendingSyncOp = useCallback((collectionKey: SyncCollectionKey, opId: string) => {
+    switch (collectionKey) {
+      case 'customers': {
+        const next = pendingOpsRef.current.filter((op) => op.id !== opId);
+        pendingOpsRef.current = next;
+        writePendingOps(next);
+        setPendingOps(next);
+        break;
+      }
+      case 'prices': {
+        const next = pendingPriceOpsRef.current.filter((op) => op.id !== opId);
+        pendingPriceOpsRef.current = next;
+        writePendingPriceOps(next);
+        setPendingPriceOps(next);
+        break;
+      }
+      case 'repairs': {
+        const next = pendingRepairOpsRef.current.filter((op) => op.id !== opId);
+        pendingRepairOpsRef.current = next;
+        writePendingRepairOps(next);
+        setPendingRepairOps(next);
+        break;
+      }
+      case 'webProducts': {
+        const next = pendingWebProductOpsRef.current.filter((op) => op.id !== opId);
+        pendingWebProductOpsRef.current = next;
+        writePendingWebProductOps(next);
+        setPendingWebProductOps(next);
+        break;
+      }
+      case 'webOrders': {
+        const next = pendingWebOrderOpsRef.current.filter((op) => op.id !== opId);
+        pendingWebOrderOpsRef.current = next;
+        writePendingWebOrderOps(next);
+        setPendingWebOrderOps(next);
+        break;
+      }
+    }
+  }, []);
+
+  const checkCloudConnection = useCallback(async (): Promise<FirestoreConnectionCheck> => {
+    setConnectionCheck((prev) => ({
+      ...prev,
+      status: 'checking',
+      message: 'جاري فحص الاتصال بخادم Firestore...',
+    }));
+    const result = await testConnection();
+    const nextCheck: FirestoreConnectionCheck = {
+      status: result.status,
+      checkedAt: result.checkedAt,
+      latencyMs: result.latencyMs,
+      message: result.message,
+    };
+    setConnectionCheck(nextCheck);
+    if (result.status !== 'connected') {
+      appendSyncErrorLog({
+        err: new Error(result.message),
+        source: 'connection',
+        fallbackOperationType: OperationType.GET,
+        fallbackPath: 'test/connection',
+      });
+    } else if (userRef.current?.emailVerified) {
+      recordSuccessfulSync(result.checkedAt);
+    }
+    return nextCheck;
+  }, [appendSyncErrorLog, recordSuccessfulSync]);
 
   // Watch primary Firebase auth state & secondary Storefront Firebase auth state
   useEffect(() => {
@@ -561,11 +774,12 @@ export function useOpticsStore() {
     const unsubStorefront = onStorefrontAuthChanged((nextSfUser) => {
       setStorefrontUser(nextSfUser);
     });
+    void checkCloudConnection();
     return () => {
       unsubMain();
       unsubStorefront();
     };
-  }, []);
+  }, [checkCloudConnection]);
 
   const commitUpsertToFirestore = useCallback(
     async (record: CustomerRecord, uid: string, shopName: string) => {
@@ -1229,75 +1443,184 @@ export function useOpticsStore() {
     }
   }, [storefrontUser, user]);
 
-  // Flush queued offline/pre-login ops when authenticated & online
+  // Flush queued offline/pre-login ops when authenticated & online (with per-op isolation and timeout)
   const flushPendingOps = useCallback(async () => {
-    if (!user || !user.emailVerified || !isOnline || isFlushing.current) return;
+    const activeUser = userRef.current;
+    if (!activeUser || !activeUser.emailVerified || !isOnlineRef.current) return;
+    if (isFlushing.current) {
+      pendingFlushRequested.current = true;
+      return;
+    }
+
+    const runWithTimeout = async <T,>(promise: Promise<T>, label: string): Promise<T> => {
+      let timerId: number | undefined;
+      try {
+        return await Promise.race([
+          promise,
+          new Promise<never>((_, reject) => {
+            timerId = window.setTimeout(() => {
+              reject(new Error(`انتهت مهلة المزامنة (${label}) — تحقق من الاتصال وأعد المحاولة`));
+            }, 15_000);
+          }),
+        ]);
+      } finally {
+        if (timerId !== undefined) window.clearTimeout(timerId);
+      }
+    };
+
+    const opsToRun = [...pendingOpsRef.current];
+    const priceOpsToRun = [...pendingPriceOpsRef.current];
+    const repairOpsToRun = [...pendingRepairOpsRef.current];
+    const webProductOpsToRun = [...pendingWebProductOpsRef.current];
+    const webOrderOpsToRun = [...pendingWebOrderOpsRef.current];
+
     if (
-      pendingOps.length === 0 &&
-      pendingPriceOps.length === 0 &&
-      pendingRepairOps.length === 0 &&
-      pendingWebProductOps.length === 0 &&
-      pendingWebOrderOps.length === 0
+      opsToRun.length === 0 &&
+      priceOpsToRun.length === 0 &&
+      repairOpsToRun.length === 0 &&
+      webProductOpsToRun.length === 0 &&
+      webOrderOpsToRun.length === 0
     ) {
       return;
     }
 
     isFlushing.current = true;
+    let firstErrorMessage: string | null = null;
+
     try {
-      const opsToRun = [...pendingOps];
+      const shopName = settingsRef.current.shopName;
+      let succeededTotal = 0;
+
       const succeededIds = new Set<string>();
       for (const op of opsToRun) {
-        if (op.type === 'upsert' && op.record) {
-          await commitUpsertToFirestore(op.record, user.uid, settings.shopName);
-          succeededIds.add(op.id);
-        } else if (op.type === 'delete') {
-          await commitDeleteToFirestore(op.customerId, op.tok);
-          succeededIds.add(op.id);
+        try {
+          if (op.type === 'upsert' && op.record) {
+            await runWithTimeout(
+              commitUpsertToFirestore(op.record, activeUser.uid, shopName),
+              'العملاء'
+            );
+            succeededIds.add(op.id);
+            succeededTotal += 1;
+          } else if (op.type === 'delete') {
+            await runWithTimeout(
+              commitDeleteToFirestore(op.customerId, op.tok),
+              'حذف العميل'
+            );
+            succeededIds.add(op.id);
+            succeededTotal += 1;
+          }
+        } catch (err) {
+          const entry = appendSyncErrorLog({
+            err,
+            source: 'flush',
+            fallbackOperationType: op.type === 'delete' ? OperationType.DELETE : OperationType.WRITE,
+            fallbackPath: `customers/${op.customerId}`,
+          });
+          if (!firstErrorMessage) {
+            firstErrorMessage = entry.message || 'تعذر مزامنة بعض العملاء';
+          }
         }
       }
       if (succeededIds.size > 0) {
         setPendingOps((prev) => prev.filter((op) => !succeededIds.has(op.id)));
       }
 
-      const priceOpsToRun = [...pendingPriceOps];
       const succeededPriceOpIds = new Set<string>();
       for (const op of priceOpsToRun) {
-        if (op.type === 'upsert' && op.item) {
-          await commitPriceUpsertToFirestore(op.item, user.uid);
-          succeededPriceOpIds.add(op.id);
-        } else if (op.type === 'delete') {
-          await commitPriceDeleteToFirestore(op.priceId);
-          succeededPriceOpIds.add(op.id);
+        try {
+          if (op.type === 'upsert' && op.item) {
+            await runWithTimeout(
+              commitPriceUpsertToFirestore(op.item, activeUser.uid),
+              'الأسعار'
+            );
+            succeededPriceOpIds.add(op.id);
+            succeededTotal += 1;
+          } else if (op.type === 'delete') {
+            await runWithTimeout(
+              commitPriceDeleteToFirestore(op.priceId),
+              'حذف السعر'
+            );
+            succeededPriceOpIds.add(op.id);
+            succeededTotal += 1;
+          }
+        } catch (err) {
+          const entry = appendSyncErrorLog({
+            err,
+            source: 'flush',
+            fallbackOperationType: op.type === 'delete' ? OperationType.DELETE : OperationType.WRITE,
+            fallbackPath: `prices/${op.priceId}`,
+          });
+          if (!firstErrorMessage) {
+            firstErrorMessage = entry.message || 'تعذر مزامنة قائمة الأسعار';
+          }
         }
       }
       if (succeededPriceOpIds.size > 0) {
         setPendingPriceOps((prev) => prev.filter((op) => !succeededPriceOpIds.has(op.id)));
       }
 
-      const repairOpsToRun = [...pendingRepairOps];
       const succeededRepairOpIds = new Set<string>();
       for (const op of repairOpsToRun) {
-        if (op.type === 'upsert' && op.record) {
-          await commitRepairUpsertToFirestore(op.record, user.uid, settings.shopName);
-          succeededRepairOpIds.add(op.id);
-        } else if (op.type === 'delete') {
-          await commitRepairDeleteToFirestore(op.repairId, op.tok);
-          succeededRepairOpIds.add(op.id);
+        try {
+          if (op.type === 'upsert' && op.record) {
+            await runWithTimeout(
+              commitRepairUpsertToFirestore(op.record, activeUser.uid, shopName),
+              'التصليحات'
+            );
+            succeededRepairOpIds.add(op.id);
+            succeededTotal += 1;
+          } else if (op.type === 'delete') {
+            await runWithTimeout(
+              commitRepairDeleteToFirestore(op.repairId, op.tok),
+              'حذف التصليح'
+            );
+            succeededRepairOpIds.add(op.id);
+            succeededTotal += 1;
+          }
+        } catch (err) {
+          const entry = appendSyncErrorLog({
+            err,
+            source: 'flush',
+            fallbackOperationType: op.type === 'delete' ? OperationType.DELETE : OperationType.WRITE,
+            fallbackPath: `repairs/${op.repairId}`,
+          });
+          if (!firstErrorMessage) {
+            firstErrorMessage = entry.message || 'تعذر مزامنة التصليحات';
+          }
         }
       }
       if (succeededRepairOpIds.size > 0) {
         setPendingRepairOps((prev) => prev.filter((op) => !succeededRepairOpIds.has(op.id)));
       }
 
-      const webProductOpsToRun = [...pendingWebProductOps];
       const succeededWebProductOpIds = new Set<string>();
       for (const op of webProductOpsToRun) {
-        if (op.type === 'upsert' && op.product) {
-          await commitWebProductUpsertToFirestore(op.product, user.uid);
-          succeededWebProductOpIds.add(op.id);
-        } else if (op.type === 'delete') {
-          await commitWebProductDeleteToFirestore(op.productId);
-          succeededWebProductOpIds.add(op.id);
+        try {
+          if (op.type === 'upsert' && op.product) {
+            await runWithTimeout(
+              commitWebProductUpsertToFirestore(op.product, activeUser.uid),
+              'منتجات الموقع'
+            );
+            succeededWebProductOpIds.add(op.id);
+            succeededTotal += 1;
+          } else if (op.type === 'delete') {
+            await runWithTimeout(
+              commitWebProductDeleteToFirestore(op.productId),
+              'حذف منتج الموقع'
+            );
+            succeededWebProductOpIds.add(op.id);
+            succeededTotal += 1;
+          }
+        } catch (err) {
+          const entry = appendSyncErrorLog({
+            err,
+            source: 'flush',
+            fallbackOperationType: op.type === 'delete' ? OperationType.DELETE : OperationType.WRITE,
+            fallbackPath: `webProducts/${op.productId}`,
+          });
+          if (!firstErrorMessage) {
+            firstErrorMessage = entry.message || 'تعذر مزامنة منتجات الموقع';
+          }
         }
       }
       if (succeededWebProductOpIds.size > 0) {
@@ -1306,15 +1629,34 @@ export function useOpticsStore() {
         );
       }
 
-      const webOrderOpsToRun = [...pendingWebOrderOps];
       const succeededWebOrderOpIds = new Set<string>();
       for (const op of webOrderOpsToRun) {
-        if (op.type === 'upsert' && op.order) {
-          await commitWebOrderUpsertToFirestore(op.order, user.uid);
-          succeededWebOrderOpIds.add(op.id);
-        } else if (op.type === 'delete') {
-          await commitWebOrderDeleteToFirestore(op.orderId, op.orderCode);
-          succeededWebOrderOpIds.add(op.id);
+        try {
+          if (op.type === 'upsert' && op.order) {
+            await runWithTimeout(
+              commitWebOrderUpsertToFirestore(op.order, activeUser.uid),
+              'طلبات الموقع'
+            );
+            succeededWebOrderOpIds.add(op.id);
+            succeededTotal += 1;
+          } else if (op.type === 'delete') {
+            await runWithTimeout(
+              commitWebOrderDeleteToFirestore(op.orderId, op.orderCode),
+              'حذف طلب الموقع'
+            );
+            succeededWebOrderOpIds.add(op.id);
+            succeededTotal += 1;
+          }
+        } catch (err) {
+          const entry = appendSyncErrorLog({
+            err,
+            source: 'flush',
+            fallbackOperationType: op.type === 'delete' ? OperationType.DELETE : OperationType.WRITE,
+            fallbackPath: `webOrders/${op.orderId}`,
+          });
+          if (!firstErrorMessage) {
+            firstErrorMessage = entry.message || 'تعذر مزامنة طلبات الموقع';
+          }
         }
       }
       if (succeededWebOrderOpIds.size > 0) {
@@ -1323,21 +1665,20 @@ export function useOpticsStore() {
         );
       }
 
-      setSyncError(null);
-    } catch (err) {
-      setSyncError(err instanceof Error ? err.message : 'تعذر المزامنة');
+      if (!firstErrorMessage && succeededTotal > 0) {
+        recordSuccessfulSync();
+      }
+      setSyncError(firstErrorMessage);
     } finally {
       isFlushing.current = false;
+      if (pendingFlushRequested.current) {
+        pendingFlushRequested.current = false;
+        window.setTimeout(() => {
+          void flushPendingOps();
+        }, 120);
+      }
     }
   }, [
-    user,
-    isOnline,
-    pendingOps,
-    pendingPriceOps,
-    pendingRepairOps,
-    pendingWebProductOps,
-    pendingWebOrderOps,
-    settings.shopName,
     commitUpsertToFirestore,
     commitDeleteToFirestore,
     commitPriceUpsertToFirestore,
@@ -1348,11 +1689,22 @@ export function useOpticsStore() {
     commitWebProductDeleteToFirestore,
     commitWebOrderUpsertToFirestore,
     commitWebOrderDeleteToFirestore,
+    appendSyncErrorLog,
+    recordSuccessfulSync,
   ]);
 
   useEffect(() => {
     void flushPendingOps();
-  }, [flushPendingOps]);
+  }, [
+    user,
+    isOnline,
+    pendingOps,
+    pendingPriceOps,
+    pendingRepairOps,
+    pendingWebProductOps,
+    pendingWebOrderOps,
+    flushPendingOps,
+  ]);
 
   // Attach real-time Firestore listeners once authenticated
   useEffect(() => {
@@ -1361,6 +1713,7 @@ export function useOpticsStore() {
       knownServerPriceIds.current.clear();
       knownServerRepairIds.current.clear();
       knownServerWebProductIds.current.clear();
+      knownServerWebOrderIds.current.clear();
       setFirestorePendingWrites(false);
       return;
     }
@@ -1373,7 +1726,10 @@ export function useOpticsStore() {
       { includeMetadataChanges: true },
       (snapshot) => {
         setFirestorePendingWrites(snapshot.metadata.hasPendingWrites);
-        setSyncError(null);
+        if (!snapshot.metadata.fromCache && !snapshot.metadata.hasPendingWrites) {
+          recordSuccessfulSync();
+          setSyncError(null);
+        }
 
         const serverList: CustomerRecord[] = [];
         const nextKnown = new Set<string>();
@@ -1388,11 +1744,16 @@ export function useOpticsStore() {
 
         knownServerCustomerIds.current = nextKnown;
 
-        // If cloud is empty on first sign-in and device has local records, queue them for upload!
-        if (isFirstSnapshot && serverList.length === 0) {
-          const localOnly = readLocalCustomers();
+        // Queue any local pre-sign-in records (no ownerId) even when cloud already has records
+        if (isFirstSnapshot) {
+          isFirstSnapshot = false;
+          const localOnly = collectUnsyncedPreSignInRecords({
+            localRecords: readLocalCustomers(),
+            serverKnownIds: nextKnown,
+            pendingOps: readPendingOps(),
+            getPendingId: (op) => op.customerId,
+          });
           if (localOnly.length > 0) {
-            isFirstSnapshot = false;
             setPendingOps((prev) => {
               const existingCustIds = new Set(prev.map((p) => p.customerId));
               const additions: PendingSyncOp[] = localOnly
@@ -1407,10 +1768,8 @@ export function useOpticsStore() {
                 }));
               return additions.length ? [...prev, ...additions] : prev;
             });
-            return;
           }
         }
-        isFirstSnapshot = false;
 
         // Merge any un-flushed local pending operations on top of snapshot
         const currentPending = readPendingOps();
@@ -1440,7 +1799,13 @@ export function useOpticsStore() {
         setCustomers(sorted);
       },
       (err) => {
-        setSyncError(err.message);
+        const entry = appendSyncErrorLog({
+          err,
+          source: 'listener',
+          fallbackOperationType: OperationType.LIST,
+          fallbackPath: 'customers',
+        });
+        setSyncError(entry.message);
         try {
           handleFirestoreError(err, OperationType.LIST, 'customers');
         } catch {
@@ -1452,7 +1817,11 @@ export function useOpticsStore() {
     const settingsRef = doc(db, 'settings', user.uid);
     const unsubSettings = onSnapshot(
       settingsRef,
+      { includeMetadataChanges: true },
       (snap) => {
+        if (!snap.metadata.fromCache && !snap.metadata.hasPendingWrites) {
+          recordSuccessfulSync();
+        }
         if (snap.exists()) {
           const d = snap.data();
           const savedUrl = sanitizeWebsiteUrl(d.websiteUrl);
@@ -1470,7 +1839,13 @@ export function useOpticsStore() {
         }
       },
       (err) => {
-        setSyncError(err.message);
+        const entry = appendSyncErrorLog({
+          err,
+          source: 'listener',
+          fallbackOperationType: OperationType.GET,
+          fallbackPath: `settings/${user.uid}`,
+        });
+        setSyncError(entry.message);
         try {
           handleFirestoreError(err, OperationType.GET, `settings/${user.uid}`);
         } catch {
@@ -1486,7 +1861,9 @@ export function useOpticsStore() {
       pricesQuery,
       { includeMetadataChanges: true },
       (snapshot) => {
-        setSyncError(null);
+        if (!snapshot.metadata.fromCache && !snapshot.metadata.hasPendingWrites) {
+          recordSuccessfulSync();
+        }
         const serverPrices: PriceItem[] = [];
         const nextKnownPrices = new Set<string>();
 
@@ -1500,10 +1877,15 @@ export function useOpticsStore() {
 
         knownServerPriceIds.current = nextKnownPrices;
 
-        if (isFirstPriceSnapshot && serverPrices.length === 0) {
-          const localOnlyPrices = readLocalPriceItems();
+        if (isFirstPriceSnapshot) {
+          isFirstPriceSnapshot = false;
+          const localOnlyPrices = collectUnsyncedPreSignInRecords({
+            localRecords: readLocalPriceItems(),
+            serverKnownIds: nextKnownPrices,
+            pendingOps: readPendingPriceOps(),
+            getPendingId: (op) => op.priceId,
+          });
           if (localOnlyPrices.length > 0) {
-            isFirstPriceSnapshot = false;
             setPendingPriceOps((prev) => {
               const existingPriceIds = new Set(prev.map((p) => p.priceId));
               const additions: PendingPriceSyncOp[] = localOnlyPrices
@@ -1517,10 +1899,8 @@ export function useOpticsStore() {
                 }));
               return additions.length ? [...prev, ...additions] : prev;
             });
-            return;
           }
         }
-        isFirstPriceSnapshot = false;
 
         const currentPendingPrices = readPendingPriceOps();
         const pendingDeletes = new Set(
@@ -1548,7 +1928,13 @@ export function useOpticsStore() {
         );
       },
       (err) => {
-        setSyncError(err.message);
+        const entry = appendSyncErrorLog({
+          err,
+          source: 'listener',
+          fallbackOperationType: OperationType.LIST,
+          fallbackPath: 'prices',
+        });
+        setSyncError(entry.message);
         try {
           handleFirestoreError(err, OperationType.LIST, 'prices');
         } catch {
@@ -1564,7 +1950,9 @@ export function useOpticsStore() {
       repairsQuery,
       { includeMetadataChanges: true },
       (snapshot) => {
-        setSyncError(null);
+        if (!snapshot.metadata.fromCache && !snapshot.metadata.hasPendingWrites) {
+          recordSuccessfulSync();
+        }
         const serverRepairs: RepairRecord[] = [];
         const nextKnownRepairs = new Set<string>();
 
@@ -1578,10 +1966,15 @@ export function useOpticsStore() {
 
         knownServerRepairIds.current = nextKnownRepairs;
 
-        if (isFirstRepairSnapshot && serverRepairs.length === 0) {
-          const localOnlyRepairs = readLocalRepairs();
+        if (isFirstRepairSnapshot) {
+          isFirstRepairSnapshot = false;
+          const localOnlyRepairs = collectUnsyncedPreSignInRecords({
+            localRecords: readLocalRepairs(),
+            serverKnownIds: nextKnownRepairs,
+            pendingOps: readPendingRepairOps(),
+            getPendingId: (op) => op.repairId,
+          });
           if (localOnlyRepairs.length > 0) {
-            isFirstRepairSnapshot = false;
             setPendingRepairOps((prev) => {
               const existingRepairIds = new Set(prev.map((p) => p.repairId));
               const additions: PendingRepairSyncOp[] = localOnlyRepairs
@@ -1596,10 +1989,8 @@ export function useOpticsStore() {
                 }));
               return additions.length ? [...prev, ...additions] : prev;
             });
-            return;
           }
         }
-        isFirstRepairSnapshot = false;
 
         const currentPendingRepairs = readPendingRepairOps();
         const pendingDeletes = new Set(
@@ -1629,7 +2020,13 @@ export function useOpticsStore() {
         );
       },
       (err) => {
-        setSyncError(err.message);
+        const entry = appendSyncErrorLog({
+          err,
+          source: 'listener',
+          fallbackOperationType: OperationType.LIST,
+          fallbackPath: 'repairs',
+        });
+        setSyncError(entry.message);
         try {
           handleFirestoreError(err, OperationType.LIST, 'repairs');
         } catch {
@@ -1648,7 +2045,9 @@ export function useOpticsStore() {
       webProductsQuery,
       { includeMetadataChanges: true },
       (snapshot) => {
-        setSyncError(null);
+        if (!snapshot.metadata.fromCache && !snapshot.metadata.hasPendingWrites) {
+          recordSuccessfulSync();
+        }
         const serverProducts: WebProduct[] = [];
         const nextKnownProducts = new Set<string>();
 
@@ -1662,10 +2061,15 @@ export function useOpticsStore() {
 
         knownServerWebProductIds.current = nextKnownProducts;
 
-        if (isFirstWebProductSnapshot && serverProducts.length === 0) {
-          const localOnlyProducts = readLocalWebProducts();
+        if (isFirstWebProductSnapshot) {
+          isFirstWebProductSnapshot = false;
+          const localOnlyProducts = collectUnsyncedPreSignInRecords({
+            localRecords: readLocalWebProducts(),
+            serverKnownIds: nextKnownProducts,
+            pendingOps: readPendingWebProductOps(),
+            getPendingId: (op) => op.productId,
+          });
           if (localOnlyProducts.length > 0) {
-            isFirstWebProductSnapshot = false;
             setPendingWebProductOps((prev) => {
               const existingIds = new Set(prev.map((p) => p.productId));
               const additions: PendingWebProductSyncOp[] = localOnlyProducts
@@ -1679,10 +2083,8 @@ export function useOpticsStore() {
                 }));
               return additions.length ? [...prev, ...additions] : prev;
             });
-            return;
           }
         }
-        isFirstWebProductSnapshot = false;
 
         const currentPendingProducts = readPendingWebProductOps();
         const pendingDeletes = new Set(
@@ -1705,12 +2107,32 @@ export function useOpticsStore() {
           mergedProducts.set(id, item);
         }
 
-        setWebProducts(
-          Array.from(mergedProducts.values()).sort((a, b) => b.updatedAtMs - a.updatedAtMs)
+        const sortedWebProducts = Array.from(mergedProducts.values()).sort(
+          (a, b) => b.updatedAtMs - a.updatedAtMs
         );
+        setWebProducts(sortedWebProducts);
+        const publishedCounts = summarizeStorefrontCatalogCounts(sortedWebProducts);
+        setStorefrontSyncStatus((prev) => ({
+          ...prev,
+          publicProductsCount: publishedCounts.publishedProductsCount,
+          publicLensesCount: publishedCounts.publishedLensesCount,
+        }));
+        if (sortedWebProducts.length > 0) {
+          void fetch('/api/storefront/local-catalog', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ products: sortedWebProducts }),
+          }).catch(() => {});
+        }
       },
       (err) => {
-        setSyncError(err.message);
+        const entry = appendSyncErrorLog({
+          err,
+          source: 'listener',
+          fallbackOperationType: OperationType.LIST,
+          fallbackPath: 'webProducts',
+        });
+        setSyncError(entry.message);
         try {
           handleFirestoreError(err, OperationType.LIST, 'webProducts');
         } catch {
@@ -1729,7 +2151,9 @@ export function useOpticsStore() {
       webOrdersQuery,
       { includeMetadataChanges: true },
       (snapshot) => {
-        setSyncError(null);
+        if (!snapshot.metadata.fromCache && !snapshot.metadata.hasPendingWrites) {
+          recordSuccessfulSync();
+        }
         const serverOrders: WebOrder[] = [];
         const nextKnownOrders = new Set<string>();
 
@@ -1743,10 +2167,15 @@ export function useOpticsStore() {
 
         knownServerWebOrderIds.current = nextKnownOrders;
 
-        if (isFirstWebOrderSnapshot && serverOrders.length === 0) {
-          const localOnlyOrders = readLocalWebOrders();
+        if (isFirstWebOrderSnapshot) {
+          isFirstWebOrderSnapshot = false;
+          const localOnlyOrders = collectUnsyncedPreSignInRecords({
+            localRecords: readLocalWebOrders(),
+            serverKnownIds: nextKnownOrders,
+            pendingOps: readPendingWebOrderOps(),
+            getPendingId: (op) => op.orderId,
+          });
           if (localOnlyOrders.length > 0) {
-            isFirstWebOrderSnapshot = false;
             setPendingWebOrderOps((prev) => {
               const existingIds = new Set(prev.map((p) => p.orderId));
               const additions: PendingWebOrderSyncOp[] = localOnlyOrders
@@ -1764,10 +2193,8 @@ export function useOpticsStore() {
                 }));
               return additions.length ? [...prev, ...additions] : prev;
             });
-            return;
           }
         }
-        isFirstWebOrderSnapshot = false;
 
         const currentPendingOrders = readPendingWebOrderOps();
         const pendingDeletes = new Set(
@@ -1797,7 +2224,13 @@ export function useOpticsStore() {
         );
       },
       (err) => {
-        setSyncError(err.message);
+        const entry = appendSyncErrorLog({
+          err,
+          source: 'listener',
+          fallbackOperationType: OperationType.LIST,
+          fallbackPath: 'webOrders',
+        });
+        setSyncError(entry.message);
         try {
           handleFirestoreError(err, OperationType.LIST, 'webOrders');
         } catch {
@@ -1814,36 +2247,25 @@ export function useOpticsStore() {
       unsubWebProducts();
       unsubWebOrders();
     };
-  }, [authReady, user]);
+  }, [authReady, user, appendSyncErrorLog, recordSuccessfulSync]);
 
   const queueOrSyncUpsert = useCallback(
     (record: CustomerRecord) => {
-      if (user && user.emailVerified) {
-        if (isOnline) {
-          void commitUpsertToFirestore(record, user.uid, settings.shopName).catch((err) => {
-            setSyncError(err instanceof Error ? err.message : 'تعذر المزامنة');
-          });
-        } else {
-          // Queue in Firestore offline cache AND local pending backup
-          void commitUpsertToFirestore(record, user.uid, settings.shopName).catch(() => {});
-        }
-        return;
-      }
-
-      // Not signed in yet: store in pending queue so it syncs automatically after sign-in
+      // Queue-first persistence guarantees edits survive offline states, network errors, and reloads
+      const opRecord = user ? { ...record, ownerId: record.ownerId || user.uid } : record;
       setPendingOps((prev) => [
         ...prev.filter((op) => op.customerId !== record.id),
         {
           id: `op_${record.id}_${Date.now()}`,
           type: 'upsert',
           customerId: record.id,
-          record,
-          tok: record.tok,
+          record: opRecord,
+          tok: opRecord.tok,
           queuedAt: Date.now(),
         },
       ]);
     },
-    [user, isOnline, settings.shopName, commitUpsertToFirestore]
+    [user]
   );
 
   const saveCustomer = useCallback(
@@ -1955,36 +2377,25 @@ export function useOpticsStore() {
 
   const deleteCustomer = useCallback(
     (customerId: string) => {
-      const target = customers.find((c) => c.id === customerId);
+      const target = customersRef.current.find((c) => c.id === customerId);
       setCustomers((prev) => prev.filter((c) => c.id !== customerId));
       cleanedDeletedOrderCustomerIds.current.add(customerId);
       for (const [orderCode, convertedCustomerId] of convertedCustomerByOrderCode.current) {
         if (convertedCustomerId === customerId) convertedCustomerByOrderCode.current.delete(orderCode);
       }
 
-      if (user && user.emailVerified) {
-        setPendingOps((prev) => prev.filter((op) => op.customerId !== customerId));
-        void commitDeleteToFirestore(customerId, target?.tok)
-          .then(() => {
-            setSyncError(null);
-          })
-          .catch((err) => {
-            setSyncError(err instanceof Error ? err.message : 'تعذر الحذف من السحابة');
-          });
-      } else {
-        setPendingOps((prev) => [
-          ...prev.filter((op) => op.customerId !== customerId),
-          {
-            id: `del_${customerId}_${Date.now()}`,
-            type: 'delete',
-            customerId,
-            tok: target?.tok,
-            queuedAt: Date.now(),
-          },
-        ]);
-      }
+      setPendingOps((prev) => [
+        ...prev.filter((op) => op.customerId !== customerId),
+        {
+          id: `del_${customerId}_${Date.now()}`,
+          type: 'delete',
+          customerId,
+          tok: target?.tok,
+          queuedAt: Date.now(),
+        },
+      ]);
     },
-    [customers, user, commitDeleteToFirestore]
+    []
   );
 
   useEffect(() => {
@@ -2040,84 +2451,84 @@ export function useOpticsStore() {
     return importCustomers(SAMPLE_CUSTOMERS);
   }, [importCustomers]);
 
+  const syncSettingsToFirestore = useCallback(
+    async (next: ShopSettings, uid: string) => {
+      const settingsRef = doc(db, 'settings', uid);
+      try {
+        const snap = await getDoc(settingsRef);
+        const payload = {
+          shopName: next.shopName,
+          autoWhatsApp: next.autoWhatsApp,
+          waTemplate: next.waTemplate,
+          publicBaseUrl: next.publicBaseUrl,
+          websiteUrl: next.websiteUrl || '',
+          autoTransferWebOrdersToWhatsApp: Boolean(next.autoTransferWebOrdersToWhatsApp),
+          updatedAt: serverTimestamp(),
+        };
+        if (snap.exists()) {
+          await updateDoc(settingsRef, payload);
+        } else {
+          await setDoc(settingsRef, {
+            ownerId: uid,
+            ...payload,
+            createdAt: serverTimestamp(),
+          });
+        }
+        setSyncError(null);
+        recordSuccessfulSync();
+      } catch (err) {
+        const entry = appendSyncErrorLog({
+          err,
+          source: 'settings',
+          fallbackOperationType: OperationType.WRITE,
+          fallbackPath: `settings/${uid}`,
+        });
+        setSyncError(entry.message || 'تعذر حفظ الإعدادات بالسحابة');
+        handleFirestoreError(err, OperationType.WRITE, `settings/${uid}`);
+      }
+    },
+    [appendSyncErrorLog, recordSuccessfulSync]
+  );
+
   const updateSettings = useCallback(
     async (patch: Partial<ShopSettings>) => {
+      const current = settingsRef.current;
       const next: ShopSettings = {
-        ...settings,
+        ...current,
         ...patch,
-        shopName: String(patch.shopName ?? settings.shopName).slice(0, 80) || 'Mido Optics',
-        waTemplate: String(patch.waTemplate ?? settings.waTemplate).slice(0, 600),
-        publicBaseUrl: String(patch.publicBaseUrl ?? settings.publicBaseUrl).trim().slice(0, 200),
-        websiteUrl: sanitizeWebsiteUrl(patch.websiteUrl ?? settings.websiteUrl),
+        shopName: String(patch.shopName ?? current.shopName).slice(0, 80) || 'Mido Optics',
+        waTemplate: String(patch.waTemplate ?? current.waTemplate).slice(0, 600),
+        publicBaseUrl: String(patch.publicBaseUrl ?? current.publicBaseUrl).trim().slice(0, 200),
+        websiteUrl: sanitizeWebsiteUrl(patch.websiteUrl ?? current.websiteUrl),
         autoTransferWebOrdersToWhatsApp:
           typeof patch.autoTransferWebOrdersToWhatsApp === 'boolean'
             ? patch.autoTransferWebOrdersToWhatsApp
-            : settings.autoTransferWebOrdersToWhatsApp ?? true,
+            : current.autoTransferWebOrdersToWhatsApp ?? true,
       };
       setSettings(next);
 
       if (user && user.emailVerified) {
-        const settingsRef = doc(db, 'settings', user.uid);
-        try {
-          const snap = await getDoc(settingsRef);
-          const payload = {
-            ownerId: user.uid,
-            shopName: next.shopName,
-            autoWhatsApp: next.autoWhatsApp,
-            waTemplate: next.waTemplate,
-            publicBaseUrl: next.publicBaseUrl,
-            websiteUrl: next.websiteUrl || '',
-            autoTransferWebOrdersToWhatsApp: Boolean(next.autoTransferWebOrdersToWhatsApp),
-            updatedAt: serverTimestamp(),
-          };
-          if (snap.exists()) {
-            await setDoc(
-              settingsRef,
-              {
-                ...payload,
-                createdAt: snap.data().createdAt,
-              },
-              { merge: false }
-            );
-          } else {
-            await setDoc(settingsRef, {
-              ...payload,
-              createdAt: serverTimestamp(),
-            });
-          }
-        } catch (err) {
-          handleFirestoreError(err, OperationType.WRITE, `settings/${user.uid}`);
-        }
+        await syncSettingsToFirestore(next, user.uid);
       }
     },
-    [settings, user]
+    [user, syncSettingsToFirestore]
   );
 
   const queueOrSyncPriceUpsert = useCallback(
     (item: PriceItem) => {
-      if (user && user.emailVerified) {
-        if (isOnline) {
-          void commitPriceUpsertToFirestore(item, user.uid).catch((err) => {
-            setSyncError(err instanceof Error ? err.message : 'تعذر المزامنة');
-          });
-        } else {
-          void commitPriceUpsertToFirestore(item, user.uid).catch(() => {});
-        }
-        return;
-      }
-
+      const opItem = user ? { ...item, ownerId: item.ownerId || user.uid } : item;
       setPendingPriceOps((prev) => [
         ...prev.filter((op) => op.priceId !== item.id),
         {
           id: `price_op_${item.id}_${Date.now()}`,
           type: 'upsert',
           priceId: item.id,
-          item,
+          item: opItem,
           queuedAt: Date.now(),
         },
       ]);
     },
-    [user, isOnline, commitPriceUpsertToFirestore]
+    [user]
   );
 
   const savePriceItem = useCallback(
@@ -2166,33 +2577,18 @@ export function useOpticsStore() {
     [priceItems, user, queueOrSyncPriceUpsert]
   );
 
-  const deletePriceItem = useCallback(
-    (priceId: string) => {
-      setPriceItems((prev) => prev.filter((p) => p.id !== priceId));
-
-      if (user && user.emailVerified) {
-        setPendingPriceOps((prev) => prev.filter((op) => op.priceId !== priceId));
-        void commitPriceDeleteToFirestore(priceId)
-          .then(() => {
-            setSyncError(null);
-          })
-          .catch((err) => {
-            setSyncError(err instanceof Error ? err.message : 'تعذر الحذف من السحابة');
-          });
-      } else {
-        setPendingPriceOps((prev) => [
-          ...prev.filter((op) => op.priceId !== priceId),
-          {
-            id: `del_price_${priceId}_${Date.now()}`,
-            type: 'delete',
-            priceId,
-            queuedAt: Date.now(),
-          },
-        ]);
-      }
-    },
-    [user, commitPriceDeleteToFirestore]
-  );
+  const deletePriceItem = useCallback((priceId: string) => {
+    setPriceItems((prev) => prev.filter((p) => p.id !== priceId));
+    setPendingPriceOps((prev) => [
+      ...prev.filter((op) => op.priceId !== priceId),
+      {
+        id: `del_price_${priceId}_${Date.now()}`,
+        type: 'delete',
+        priceId,
+        queuedAt: Date.now(),
+      },
+    ]);
+  }, []);
 
   const loadStarterPriceItems = useCallback((): number => {
     const existingNames = new Set(
@@ -2218,30 +2614,20 @@ export function useOpticsStore() {
 
   const queueOrSyncRepairUpsert = useCallback(
     (record: RepairRecord) => {
-      if (user && user.emailVerified) {
-        if (isOnline) {
-          void commitRepairUpsertToFirestore(record, user.uid, settings.shopName).catch((err) => {
-            setSyncError(err instanceof Error ? err.message : 'تعذر المزامنة');
-          });
-        } else {
-          void commitRepairUpsertToFirestore(record, user.uid, settings.shopName).catch(() => {});
-        }
-        return;
-      }
-
+      const opRecord = user ? { ...record, ownerId: record.ownerId || user.uid } : record;
       setPendingRepairOps((prev) => [
         ...prev.filter((op) => op.repairId !== record.id),
         {
           id: `rep_op_${record.id}_${Date.now()}`,
           type: 'upsert',
           repairId: record.id,
-          record,
-          tok: record.tok,
+          record: opRecord,
+          tok: opRecord.tok,
           queuedAt: Date.now(),
         },
       ]);
     },
-    [user, isOnline, settings.shopName, commitRepairUpsertToFirestore]
+    [user]
   );
 
   const saveRepair = useCallback(
@@ -2339,35 +2725,20 @@ export function useOpticsStore() {
     [repairs, queueOrSyncRepairUpsert]
   );
 
-  const deleteRepair = useCallback(
-    (repairId: string) => {
-      const target = repairs.find((r) => r.id === repairId);
-      setRepairs((prev) => prev.filter((r) => r.id !== repairId));
-
-      if (user && user.emailVerified) {
-        setPendingRepairOps((prev) => prev.filter((op) => op.repairId !== repairId));
-        void commitRepairDeleteToFirestore(repairId, target?.tok)
-          .then(() => {
-            setSyncError(null);
-          })
-          .catch((err) => {
-            setSyncError(err instanceof Error ? err.message : 'تعذر الحذف من السحابة');
-          });
-      } else {
-        setPendingRepairOps((prev) => [
-          ...prev.filter((op) => op.repairId !== repairId),
-          {
-            id: `del_rep_${repairId}_${Date.now()}`,
-            type: 'delete',
-            repairId,
-            tok: target?.tok,
-            queuedAt: Date.now(),
-          },
-        ]);
-      }
-    },
-    [repairs, user, commitRepairDeleteToFirestore]
-  );
+  const deleteRepair = useCallback((repairId: string) => {
+    const target = repairsRef.current.find((r) => r.id === repairId);
+    setRepairs((prev) => prev.filter((r) => r.id !== repairId));
+    setPendingRepairOps((prev) => [
+      ...prev.filter((op) => op.repairId !== repairId),
+      {
+        id: `del_rep_${repairId}_${Date.now()}`,
+        type: 'delete',
+        repairId,
+        tok: target?.tok,
+        queuedAt: Date.now(),
+      },
+    ]);
+  }, []);
 
   const importRepairs = useCallback(
     (rawArray: unknown[]): number => {
@@ -2399,29 +2770,19 @@ export function useOpticsStore() {
 
   const queueOrSyncWebProductUpsert = useCallback(
     (product: WebProduct) => {
-      if (user && user.emailVerified) {
-        if (isOnline) {
-          void commitWebProductUpsertToFirestore(product, user.uid).catch((err) => {
-            setSyncError(err instanceof Error ? err.message : 'تعذر المزامنة');
-          });
-        } else {
-          void commitWebProductUpsertToFirestore(product, user.uid).catch(() => {});
-        }
-        return;
-      }
-
+      const opProduct = user ? { ...product, ownerId: product.ownerId || user.uid } : product;
       setPendingWebProductOps((prev) => [
         ...prev.filter((op) => op.productId !== product.id),
         {
           id: `wp_op_${product.id}_${Date.now()}`,
           type: 'upsert',
           productId: product.id,
-          product,
+          product: opProduct,
           queuedAt: Date.now(),
         },
       ]);
     },
-    [user, isOnline, commitWebProductUpsertToFirestore]
+    [user]
   );
 
   const pushSingleProductToStorefront = useCallback(
@@ -2439,7 +2800,7 @@ export function useOpticsStore() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ product }),
         });
-        if (localRes.ok) {
+        if (localRes.ok && localRes.headers.get('content-type')?.includes('application/json')) {
           localCatalogOk = true;
         }
       } catch {
@@ -2588,28 +2949,11 @@ export function useOpticsStore() {
           .sort((a, b) => b.updatedAtMs - a.updatedAtMs)
       );
 
-      if (user && user.emailVerified && knownServerWebProductIds.current.has(sanitizeId(productId, 'wp'))) {
-        const id = sanitizeId(productId, 'wp');
-        void updateDoc(doc(db, 'webProducts', id), {
-          available: next,
-          updatedAtMs: nowMs,
-          updatedAt: serverTimestamp(),
-        }).catch((err) => {
-          try {
-            handleFirestoreError(err, OperationType.UPDATE, `webProducts/${id}`);
-          } catch {
-            // fallback error state
-          }
-          setSyncError(err instanceof Error ? err.message : 'تعذر تحديث حالة المنتج');
-        });
-      } else {
-        queueOrSyncWebProductUpsert(updated);
-      }
-
+      queueOrSyncWebProductUpsert(updated);
       void pushSingleProductToStorefront(updated);
       return updated;
     },
-    [webProducts, user, queueOrSyncWebProductUpsert, pushSingleProductToStorefront]
+    [webProducts, queueOrSyncWebProductUpsert, pushSingleProductToStorefront]
   );
 
   const deleteWebProduct = useCallback(
@@ -2617,26 +2961,15 @@ export function useOpticsStore() {
       const target = webProducts.find((p) => p.id === productId);
       setWebProducts((prev) => prev.filter((p) => p.id !== productId));
 
-      if (user && user.emailVerified) {
-        setPendingWebProductOps((prev) => prev.filter((op) => op.productId !== productId));
-        void commitWebProductDeleteToFirestore(productId)
-          .then(() => {
-            setSyncError(null);
-          })
-          .catch((err) => {
-            setSyncError(err instanceof Error ? err.message : 'تعذر الحذف من السحابة');
-          });
-      } else {
-        setPendingWebProductOps((prev) => [
-          ...prev.filter((op) => op.productId !== productId),
-          {
-            id: `del_wp_${productId}_${Date.now()}`,
-            type: 'delete',
-            productId,
-            queuedAt: Date.now(),
-          },
-        ]);
-      }
+      setPendingWebProductOps((prev) => [
+        ...prev.filter((op) => op.productId !== productId),
+        {
+          id: `del_wp_${productId}_${Date.now()}`,
+          type: 'delete',
+          productId,
+          queuedAt: Date.now(),
+        },
+      ]);
 
       void fetch(`/api/storefront/local-catalog/${encodeURIComponent(productId)}`, {
         method: 'DELETE',
@@ -2663,7 +2996,7 @@ export function useOpticsStore() {
         }
       }
     },
-    [webProducts, user, storefrontUser, settings.websiteUrl, commitWebProductDeleteToFirestore]
+    [webProducts, storefrontUser, settings.websiteUrl]
   );
 
   const syncAllProductsToStorefront = useCallback(async (): Promise<{
@@ -2671,25 +3004,52 @@ export function useOpticsStore() {
     total: number;
     message: string;
   }> => {
+    const currentProducts = webProductsRef.current;
     setStorefrontSyncStatus((prev) => ({
       ...prev,
       state: 'syncing',
       message: 'جاري مزامنة جميع المنتجات والعدسات مع المتجر...',
     }));
 
+    // 1. Ensure cloud Firestore copy for all webProducts when signed in
+    const activeUser = userRef.current;
+    if (activeUser && activeUser.emailVerified && currentProducts.length > 0) {
+      const existingIds = new Set(pendingWebProductOpsRef.current.map((op) => op.productId));
+      const additions: PendingWebProductSyncOp[] = currentProducts
+        .filter((p) => !existingIds.has(p.id) && !knownServerWebProductIds.current.has(sanitizeId(p.id, 'wp')))
+        .map((p) => ({
+          id: `sync_wp_${p.id}_${Date.now()}`,
+          type: 'upsert',
+          productId: p.id,
+          product: { ...p, ownerId: p.ownerId || activeUser.uid },
+          queuedAt: Date.now(),
+        }));
+      if (additions.length > 0) {
+        const nextOps = [...pendingWebProductOpsRef.current, ...additions];
+        pendingWebProductOpsRef.current = nextOps;
+        writePendingWebProductOps(nextOps);
+        setPendingWebProductOps(nextOps);
+      }
+      void flushPendingOps();
+    }
+
+    // 2. Push entire list to local /shop catalog endpoint
+    let localBatchOk = false;
     try {
-      await fetch('/api/storefront/local-catalog', {
+      const localRes = await fetch('/api/storefront/local-catalog', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ products: webProducts }),
+        body: JSON.stringify({ products: currentProducts }),
       });
+      localBatchOk =
+        localRes.ok && Boolean(localRes.headers.get('content-type')?.includes('application/json'));
     } catch {
       // ignore if offline
     }
 
     let synced = 0;
     let lastErrorNote = '';
-    for (const product of webProducts) {
+    for (const product of currentProducts) {
       const res = await pushSingleProductToStorefront(product);
       if (res.synced) {
         synced += 1;
@@ -2698,48 +3058,36 @@ export function useOpticsStore() {
       }
     }
 
+    let cloudCounts: { publishedProductsCount: number; publishedLensesCount: number } | undefined;
     try {
-      const publicCounts = await fetchPublicStorefrontCatalog();
-      const msg =
-        synced === webProducts.length
-          ? `تمت مزامنة ${synced} من ${webProducts.length} منتج مع المتجر بنجاح`
-          : lastErrorNote || `تمت مزامنة ${synced} من ${webProducts.length} منتج مع المتجر`;
-      setStorefrontSyncStatus({
-        state: synced === webProducts.length ? 'ok' : 'partial',
-        message: msg,
-        publicProductsCount: publicCounts.publishedProductsCount,
-        publicLensesCount: publicCounts.publishedLensesCount,
-        lastSyncedAt: Date.now(),
-      });
-      return { synced, total: webProducts.length, message: msg };
+      cloudCounts = await fetchPublicStorefrontCatalog();
     } catch {
-      const msg =
-        synced === webProducts.length
-          ? `تمت مزامنة ${synced} من ${webProducts.length} منتج مع المتجر`
-          : lastErrorNote || `تمت مزامنة ${synced} من ${webProducts.length} منتج مع المتجر`;
-      setStorefrontSyncStatus({
-        state: synced === webProducts.length ? 'ok' : 'partial',
-        message: msg,
-        lastSyncedAt: Date.now(),
-      });
-      return { synced, total: webProducts.length, message: msg };
+      cloudCounts = undefined;
     }
-  }, [webProducts, pushSingleProductToStorefront]);
+
+    const counts = summarizeStorefrontCatalogCounts(currentProducts, cloudCounts);
+    const allLocalPublished = currentProducts.length === 0 ? localBatchOk : synced === currentProducts.length;
+    const msg =
+      currentProducts.length === 0
+        ? 'تم فحص التزامن مع واجهة المتجر (/shop) بنجاح — لا توجد منتجات مضافة بعد'
+        : synced === currentProducts.length
+        ? `تمت مزامنة ${synced} من ${currentProducts.length} منتج مع واجهة المتجر (/shop) بنجاح`
+        : lastErrorNote || `تمت مزامنة ${synced} من ${currentProducts.length} منتج مع المتجر`;
+
+    setStorefrontSyncStatus({
+      state: allLocalPublished ? 'ok' : 'partial',
+      message: msg,
+      publicProductsCount: counts.publishedProductsCount,
+      publicLensesCount: counts.publishedLensesCount,
+      lastSyncedAt: Date.now(),
+    });
+    return { synced, total: currentProducts.length, message: msg };
+  }, [pushSingleProductToStorefront, flushPendingOps]);
 
   // WebOrders CRUD + Auto-ingestion from Storefront Firebase & Webhook server + Transfer to WhatsApp Follow-Up
   const queueOrSyncWebOrderUpsert = useCallback(
     (order: WebOrder) => {
-      if (user && user.emailVerified) {
-        if (isOnline) {
-          void commitWebOrderUpsertToFirestore(order, user.uid).catch((err) => {
-            setSyncError(err instanceof Error ? err.message : 'تعذر مزامنة طلبات الموقع');
-          });
-        } else {
-          void commitWebOrderUpsertToFirestore(order, user.uid).catch(() => {});
-        }
-        return;
-      }
-
+      const opOrder = user ? { ...order, ownerId: order.ownerId || user.uid } : order;
       setPendingWebOrderOps((prev) => [
         ...prev.filter((op) => op.orderId !== order.id),
         {
@@ -2747,12 +3095,12 @@ export function useOpticsStore() {
           type: 'upsert',
           orderId: order.id,
           orderCode: order.orderCode,
-          order,
+          order: opOrder,
           queuedAt: Date.now(),
         },
       ]);
     },
-    [user, isOnline, commitWebOrderUpsertToFirestore]
+    [user]
   );
 
   const upsertIncomingWebOrders = useCallback(
@@ -2926,35 +3274,19 @@ export function useOpticsStore() {
         deleteCustomer(target.convertedCustomerId);
       }
 
-      if (user && user.emailVerified) {
-        setPendingWebOrderOps((prev) =>
-          prev.filter((op) =>
-            op.orderId !== orderId &&
-            (!orderCode || normalizeWebOrderCode(op.orderCode || op.order?.orderCode) !== orderCode)
-          )
-        );
-        void commitWebOrderDeleteToFirestore(orderId, orderCode)
-          .then(() => {
-            setSyncError(null);
-          })
-          .catch((err) => {
-            setSyncError(err instanceof Error ? err.message : 'تعذر حذف طلب الموقع');
-          });
-      } else {
-        setPendingWebOrderOps((prev) => [
-          ...prev.filter((op) =>
-            op.orderId !== orderId &&
-            (!orderCode || normalizeWebOrderCode(op.orderCode || op.order?.orderCode) !== orderCode)
-          ),
-          {
-            id: `del_wo_${orderId}_${Date.now()}`,
-            type: 'delete',
-            orderId,
-            orderCode: orderCode || undefined,
-            queuedAt: Date.now(),
-          },
-        ]);
-      }
+      setPendingWebOrderOps((prev) => [
+        ...prev.filter((op) =>
+          op.orderId !== orderId &&
+          (!orderCode || normalizeWebOrderCode(op.orderCode || op.order?.orderCode) !== orderCode)
+        ),
+        {
+          id: `del_wo_${orderId}_${Date.now()}`,
+          type: 'delete',
+          orderId,
+          orderCode: orderCode || undefined,
+          queuedAt: Date.now(),
+        },
+      ]);
         void authenticatedStorefrontFetch(`/api/storefront/webhook-orders/${encodeURIComponent(orderId)}`, {
         method: 'DELETE',
       }).catch(() => {});
@@ -3145,6 +3477,12 @@ export function useOpticsStore() {
         upsertIncomingWebOrdersRef.current(orders);
       },
       (err) => {
+        appendSyncErrorLog({
+          err,
+          source: 'storefront',
+          fallbackOperationType: OperationType.LIST,
+          fallbackPath: 'storefront/orders',
+        });
         setStorefrontSyncStatus((prev) => ({
           ...prev,
           state: 'error',
@@ -3158,6 +3496,12 @@ export function useOpticsStore() {
         rememberDeletedWebOrderCodes(normalized);
       },
       (err) => {
+        appendSyncErrorLog({
+          err,
+          source: 'storefront',
+          fallbackOperationType: OperationType.LIST,
+          fallbackPath: 'storefront/deletedOrders',
+        });
         setStorefrontSyncStatus((prev) => ({
           ...prev,
           state: 'error',
@@ -3242,11 +3586,6 @@ export function useOpticsStore() {
   }, [settings.websiteUrl, rememberDeletedWebOrderCodes]);
 
   // Keep local storefront catalog (/api/storefront/local-catalog) synced with dashboard webProducts
-  const webProductsRef = useRef(webProducts);
-  useEffect(() => {
-    webProductsRef.current = webProducts;
-  }, [webProducts]);
-
   useEffect(() => {
     let active = true;
     const syncLocalCatalog = async () => {
@@ -3260,6 +3599,7 @@ export function useOpticsStore() {
         }
         const res = await fetch('/api/storefront/local-catalog');
         if (!res.ok || !active) return;
+        if (!res.headers.get('content-type')?.includes('application/json')) return;
         const data = (await res.json()) as { ok?: boolean; products?: unknown[] };
         if (!data.ok || !Array.isArray(data.products)) return;
         const serverItems = data.products
@@ -3267,6 +3607,7 @@ export function useOpticsStore() {
           .filter((item): item is WebProduct => item !== null);
         if (serverItems.length === 0) return;
 
+        let nextListForCounts = webProductsRef.current;
         setWebProducts((prev) => {
           const map = new Map<string, WebProduct>(prev.map((item) => [item.id, item]));
           let changed = false;
@@ -3278,8 +3619,17 @@ export function useOpticsStore() {
             }
           }
           if (!changed) return prev;
-          return Array.from(map.values()).sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+          const nextSorted = Array.from(map.values()).sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+          nextListForCounts = nextSorted;
+          return nextSorted;
         });
+
+        const localCounts = summarizeStorefrontCatalogCounts(nextListForCounts);
+        setStorefrontSyncStatus((prev) => ({
+          ...prev,
+          publicProductsCount: localCounts.publishedProductsCount,
+          publicLensesCount: localCounts.publishedLensesCount,
+        }));
       } catch {
         // Ignore offline errors
       }
@@ -3311,12 +3661,174 @@ export function useOpticsStore() {
     }));
   }, []);
 
-  const totalPendingCount =
-    pendingOps.length +
-    pendingPriceOps.length +
-    pendingRepairOps.length +
-    pendingWebProductOps.length +
-    pendingWebOrderOps.length;
+  const manualSync = useCallback(async () => {
+    const conn = await checkCloudConnection();
+    const activeUser = userRef.current;
+    if (!activeUser || !activeUser.emailVerified || !isOnlineRef.current) return;
+    if (conn.status !== 'connected') {
+      setSyncError(conn.message);
+      return;
+    }
+
+    // Queue any local pre-sign-in records across all collections and sync refs immediately before flush
+    const unsyncedCust = collectUnsyncedPreSignInRecords({
+      localRecords: customersRef.current,
+      serverKnownIds: knownServerCustomerIds.current,
+      pendingOps: pendingOpsRef.current,
+      getPendingId: (op) => op.customerId,
+    });
+    if (unsyncedCust.length > 0) {
+      const existing = new Set(pendingOpsRef.current.map((p) => p.customerId));
+      const additions: PendingSyncOp[] = unsyncedCust
+        .filter((c) => !existing.has(c.id))
+        .map((c) => ({
+          id: `manual_${c.id}_${Date.now()}`,
+          type: 'upsert',
+          customerId: c.id,
+          record: { ...c, ownerId: activeUser.uid },
+          tok: c.tok,
+          queuedAt: Date.now(),
+        }));
+      if (additions.length > 0) {
+        const nextOps = [...pendingOpsRef.current, ...additions];
+        pendingOpsRef.current = nextOps;
+        writePendingOps(nextOps);
+        setPendingOps(nextOps);
+      }
+    }
+
+    const unsyncedPrices = collectUnsyncedPreSignInRecords({
+      localRecords: priceItemsRef.current,
+      serverKnownIds: knownServerPriceIds.current,
+      pendingOps: pendingPriceOpsRef.current,
+      getPendingId: (op) => op.priceId,
+    });
+    if (unsyncedPrices.length > 0) {
+      const existing = new Set(pendingPriceOpsRef.current.map((p) => p.priceId));
+      const additions: PendingPriceSyncOp[] = unsyncedPrices
+        .filter((item) => !existing.has(item.id))
+        .map((item) => ({
+          id: `manual_price_${item.id}_${Date.now()}`,
+          type: 'upsert',
+          priceId: item.id,
+          item: { ...item, ownerId: activeUser.uid },
+          queuedAt: Date.now(),
+        }));
+      if (additions.length > 0) {
+        const nextPriceOps = [...pendingPriceOpsRef.current, ...additions];
+        pendingPriceOpsRef.current = nextPriceOps;
+        writePendingPriceOps(nextPriceOps);
+        setPendingPriceOps(nextPriceOps);
+      }
+    }
+
+    const unsyncedRepairs = collectUnsyncedPreSignInRecords({
+      localRecords: repairsRef.current,
+      serverKnownIds: knownServerRepairIds.current,
+      pendingOps: pendingRepairOpsRef.current,
+      getPendingId: (op) => op.repairId,
+    });
+    if (unsyncedRepairs.length > 0) {
+      const existing = new Set(pendingRepairOpsRef.current.map((p) => p.repairId));
+      const additions: PendingRepairSyncOp[] = unsyncedRepairs
+        .filter((r) => !existing.has(r.id))
+        .map((r) => ({
+          id: `manual_rep_${r.id}_${Date.now()}`,
+          type: 'upsert',
+          repairId: r.id,
+          record: { ...r, ownerId: activeUser.uid },
+          tok: r.tok,
+          queuedAt: Date.now(),
+        }));
+      if (additions.length > 0) {
+        const nextRepairOps = [...pendingRepairOpsRef.current, ...additions];
+        pendingRepairOpsRef.current = nextRepairOps;
+        writePendingRepairOps(nextRepairOps);
+        setPendingRepairOps(nextRepairOps);
+      }
+    }
+
+    const unsyncedWebProds = collectUnsyncedPreSignInRecords({
+      localRecords: webProductsRef.current,
+      serverKnownIds: knownServerWebProductIds.current,
+      pendingOps: pendingWebProductOpsRef.current,
+      getPendingId: (op) => op.productId,
+    });
+    if (unsyncedWebProds.length > 0) {
+      const existing = new Set(pendingWebProductOpsRef.current.map((p) => p.productId));
+      const additions: PendingWebProductSyncOp[] = unsyncedWebProds
+        .filter((p) => !existing.has(p.id))
+        .map((p) => ({
+          id: `manual_wp_${p.id}_${Date.now()}`,
+          type: 'upsert',
+          productId: p.id,
+          product: { ...p, ownerId: activeUser.uid },
+          queuedAt: Date.now(),
+        }));
+      if (additions.length > 0) {
+        const nextWebProdOps = [...pendingWebProductOpsRef.current, ...additions];
+        pendingWebProductOpsRef.current = nextWebProdOps;
+        writePendingWebProductOps(nextWebProdOps);
+        setPendingWebProductOps(nextWebProdOps);
+      }
+    }
+
+    const unsyncedWebOrders = collectUnsyncedPreSignInRecords({
+      localRecords: webOrdersRef.current,
+      serverKnownIds: knownServerWebOrderIds.current,
+      pendingOps: pendingWebOrderOpsRef.current,
+      getPendingId: (op) => op.orderId,
+    });
+    if (unsyncedWebOrders.length > 0) {
+      const existing = new Set(pendingWebOrderOpsRef.current.map((p) => p.orderId));
+      const additions: PendingWebOrderSyncOp[] = unsyncedWebOrders
+        .filter((o) => !existing.has(o.id))
+        .map((o) => ({
+          id: `manual_wo_${o.id}_${Date.now()}`,
+          type: 'upsert',
+          orderId: o.id,
+          orderCode: o.orderCode,
+          order: { ...o, ownerId: activeUser.uid },
+          queuedAt: Date.now(),
+        }));
+      if (additions.length > 0) {
+        const nextWebOrderOps = [...pendingWebOrderOpsRef.current, ...additions];
+        pendingWebOrderOpsRef.current = nextWebOrderOps;
+        writePendingWebOrderOps(nextWebOrderOps);
+        setPendingWebOrderOps(nextWebOrderOps);
+      }
+    }
+
+    try {
+      await syncSettingsToFirestore(settingsRef.current, activeUser.uid);
+    } catch {
+      // syncSettingsToFirestore already records syncError
+    }
+
+    if (webProductsRef.current.length > 0) {
+      void fetch('/api/storefront/local-catalog', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ products: webProductsRef.current }),
+      }).catch(() => {});
+    }
+
+    await flushPendingOps();
+  }, [checkCloudConnection, flushPendingOps, syncSettingsToFirestore]);
+
+  const pendingSyncBreakdown = useMemo(
+    () =>
+      buildPendingSyncBreakdown({
+        pendingOps,
+        pendingPriceOps,
+        pendingRepairOps,
+        pendingWebProductOps,
+        pendingWebOrderOps,
+      }),
+    [pendingOps, pendingPriceOps, pendingRepairOps, pendingWebProductOps, pendingWebOrderOps]
+  );
+
+  const totalPendingCount = pendingSyncBreakdown.total;
 
   const syncState: SyncState = useMemo(() => {
     if (syncError) return 'error';
@@ -3335,7 +3847,11 @@ export function useOpticsStore() {
     syncState,
     syncError,
     pendingCount: totalPendingCount,
+    pendingSyncBreakdown,
     firestorePendingWrites,
+    lastSuccessfulSyncAt,
+    syncErrorLogs,
+    connectionCheck,
     customers,
     priceItems,
     repairs,
@@ -3374,5 +3890,9 @@ export function useOpticsStore() {
     pullOrdersFromStorefrontNow,
     updateSettings,
     flushPendingOps,
+    manualSync,
+    checkCloudConnection,
+    clearSyncErrorLogs,
+    removePendingSyncOp,
   };
 }

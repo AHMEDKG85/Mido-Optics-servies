@@ -41,6 +41,8 @@ import {
   WEB_COLOR_PRESETS,
   WEB_PRODUCT_CATEGORIES,
 } from '../utils/optics';
+import { StorefrontCatalogEditor } from './StorefrontCatalogEditor';
+import { StorefrontContentEditor } from './StorefrontContentEditor';
 
 export interface StorefrontSyncStatusInfo {
   state: 'idle' | 'syncing' | 'ok' | 'partial' | 'error';

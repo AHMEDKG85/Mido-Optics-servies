@@ -15,6 +15,7 @@ import {
 import { ArchivePage } from './components/ArchivePage';
 import { PriceListPage } from './components/PriceListPage';
 import { StatsDashboardPage } from './components/StatsDashboardPage';
+import { SyncStatusPage } from './components/SyncStatusPage';
 import { WebControlPanelPage } from './components/WebControlPanelPage';
 import { WebOrdersPage } from './components/WebOrdersPage';
 import { CustomerFormModal } from './components/CustomerFormModal';
@@ -25,6 +26,7 @@ import { CustomerTrackView } from './components/CustomerTrackView';
 import { CustomerInput, RepairInput, useOpticsStore } from './hooks/useOpticsStore';
 import { useLensInventory } from './hooks/useLensInventory';
 import { usePickupNotifications } from './hooks/usePickupNotifications';
+import firebaseConfig from '../firebase-applet-config.json';
 import { signInWithGoogle, signOutUser } from './lib/firebase';
 import { AppPage, CustomerRecord, NavPage, RepairRecord, WebOrder } from './types/optics';
 import {
@@ -59,6 +61,7 @@ function parseHashRoute(hash: string): { page: AppPage; trackToken: string | nul
     clean === 'archive' ||
     clean === 'prices' ||
     clean === 'stats' ||
+    clean === 'sync-status' ||
     clean === 'web-control' ||
     clean === 'customers'
   ) {
@@ -572,6 +575,7 @@ function MidoOpticsApp() {
           onAddCustomer={handleOpenAdd}
           shopName={store.settings.shopName}
           pendingWebOrdersCount={pendingWebOrdersCount}
+          syncIssuesCount={store.syncErrorLogs.length + store.pendingCount}
         />
 
         <SyncToolbar
@@ -580,11 +584,13 @@ function MidoOpticsApp() {
           syncError={store.syncError}
           authError={authError}
           pendingCount={store.pendingCount}
+          errorLogsCount={store.syncErrorLogs.length}
           theme={theme}
           onToggleTheme={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
           onSignIn={handleSignIn}
           onSignOut={handleSignOut}
-          onManualSync={store.flushPendingOps}
+          onManualSync={store.manualSync}
+          onOpenSyncStatus={() => navigate('sync-status')}
           onDismissAuthError={() => setAuthError(null)}
           onToast={showToast}
         />
@@ -950,6 +956,28 @@ function MidoOpticsApp() {
 
           {routeState.page === 'stats' && (
             <StatsDashboardPage customers={store.customers} repairs={store.repairs} />
+          )}
+
+          {routeState.page === 'sync-status' && (
+            <SyncStatusPage
+              firebaseProjectId={firebaseConfig.projectId}
+              firestoreDatabaseId={firebaseConfig.firestoreDatabaseId}
+              user={store.user}
+              isOnline={store.isOnline}
+              syncState={store.syncState}
+              syncError={store.syncError}
+              firestorePendingWrites={store.firestorePendingWrites}
+              lastSuccessfulSyncAt={store.lastSuccessfulSyncAt}
+              connectionCheck={store.connectionCheck}
+              pendingSyncBreakdown={store.pendingSyncBreakdown}
+              syncErrorLogs={store.syncErrorLogs}
+              onManualSync={store.manualSync}
+              onCheckConnection={store.checkCloudConnection}
+              onClearErrorLogs={store.clearSyncErrorLogs}
+              onRemovePendingOp={store.removePendingSyncOp}
+              onSignIn={handleSignIn}
+              onToast={showToast}
+            />
           )}
 
           {routeState.page === 'web-orders' && (
