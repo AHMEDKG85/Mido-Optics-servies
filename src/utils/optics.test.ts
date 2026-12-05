@@ -4,10 +4,13 @@ import {
   advanceHist,
   applyCustomerDeliverySettlement,
   applyRepairDeliverySettlement,
+  buildBirthdayWhatsAppDispatch,
+  buildFeedbackWhatsAppDispatch,
   buildReceiptImageFilename,
   buildReceiptShareSummary,
   buildRepairStageWhatsAppDispatch,
   buildRepairTrackingUrl,
+  buildReviewReplyWhatsAppUrl,
   buildSinglePagePdfFromJpeg,
   buildSmsUrl,
   buildStageWhatsAppDispatch,
@@ -22,7 +25,10 @@ import {
   checkEyeLensAvailability,
   classifyFirestoreSyncError,
   collectPickupReminders,
+  collectTodaysBirthdays,
+  countUnreadOrPendingFeedbacks,
   filterArchivedOrders,
+  filterOrderFeedbacks,
   filterPriceItems,
   filterRepairs,
   filterWebOrders,
@@ -32,11 +38,14 @@ import {
   formatSyncRelativeAge,
   getPickupUrgency,
   inferExpectedPolarity,
+  isBirthdayToday,
   mapWebOrderToCustomerInput,
   mapWebProductToStorefrontLens,
   mapWebProductToStorefrontProduct,
+  normalizeAdjustmentStatus,
   normalizeCustomerRecord,
   normalizeLensPowerValue,
+  normalizeOrderFeedbackRecord,
   normalizePriceCategory,
   normalizePriceItem,
   normalizeRepairRecord,
@@ -44,14 +53,19 @@ import {
   normalizeWebProduct,
   normalizeWebProductCategory,
   parseLensInventoryBackupJson,
+  renderBirthdayWhatsAppMessage,
+  renderFeedbackWhatsAppMessage,
   renderReadyPickupMessage,
   renderWhatsAppMessage,
   SAMPLE_REPAIRS,
+  sanitizeBirthday,
+  sanitizeFeedbackRating,
   sanitizeFramePhoto,
   sanitizePickupDate,
   sanitizeProductColors,
   sanitizeWebsiteUrl,
   STARTER_PRICE_ITEMS,
+  summarizeOrderFeedbacks,
 } from './optics';
 import type { CustomerRecord, PriceItem, RepairRecord, WebOrder, WebProduct } from '../types/optics';
 
@@ -994,6 +1008,265 @@ test('classifyFirestoreSyncError identifies unverified email, permission-denied,
   assert.equal(tooLarge.code, 'invalid-argument');
   assert.match(tooLarge.diagnosis, /حجم الصورة/);
 });
+
+test('sanitizeBirthday, isBirthdayToday, collectTodaysBirthdays, and buildBirthdayWhatsAppDispatch handle birthdays cleanly', () => {
+  assert.equal(sanitizeBirthday('1994-12-05'), '1994-12-05');
+  assert.equal(sanitizeBirthday('2025-02-30'), '');
+  assert.equal(sanitizeBirthday('not-a-date'), '');
+
+  const normalizedWithBday = normalizeCustomerRecord({
+    id: 'cust_bday_1',
+    name: 'كريم عادل',
+    phone: '01099887766',
+    birthday: '1995-12-05',
+  });
+  assert.ok(normalizedWithBday);
+  assert.equal(normalizedWithBday.birthday, '1995-12-05');
+
+  const todayRef = new Date(2026, 11, 5, 10, 0, 0); // 2026-12-05
+  assert.equal(isBirthdayToday('1995-12-05', todayRef), true);
+  assert.equal(isBirthdayToday('1995-12-06', todayRef), false);
+  // Leap-day birthday celebrated on Feb 28 in non-leap year 2026
+  assert.equal(isBirthdayToday('2000-02-29', new Date(2026, 1, 28, 9, 0, 0)), true);
+  assert.equal(isBirthdayToday('2000-02-29', new Date(2024, 1, 28, 9, 0, 0)), false);
+
+  const pastDeliveredBirthday: CustomerRecord = {
+    ...normalizedWithBday,
+    id: 'cust_bday_delivered',
+    name: 'ليلى حسن',
+    phone: '01112223334',
+    birthday: '1990-12-05',
+    delivered: true,
+  };
+  const otherDayCustomer: CustomerRecord = {
+    ...normalizedWithBday,
+    id: 'cust_bday_other',
+    name: 'محمود',
+    birthday: '1992-05-10',
+    delivered: false,
+  };
+
+  const matched = collectTodaysBirthdays(
+    [normalizedWithBday, pastDeliveredBirthday, otherDayCustomer],
+    todayRef
+  );
+  assert.equal(matched.length, 2);
+  assert.deepEqual(
+    matched.map((c) => c.id),
+    ['cust_bday_1', 'cust_bday_delivered']
+  );
+
+  const customMsg = renderBirthdayWhatsAppMessage({
+    template: 'عيد ميلاد سعيد يا {name} — خصم خاص لك من {shop}!',
+    customer: pastDeliveredBirthday,
+    shopName: 'Mido Optics',
+  });
+  assert.equal(customMsg, 'عيد ميلاد سعيد يا ليلى حسن — خصم خاص لك من Mido Optics!');
+
+  const dispatch = buildBirthdayWhatsAppDispatch({
+    customer: pastDeliveredBirthday,
+    template: 'عيد ميلاد سعيد يا {name} من {shop}',
+    shopName: 'Mido Optics',
+  });
+  assert.ok(dispatch.waUrl.startsWith('https://wa.me/201112223334?text='));
+  assert.ok(decodeURIComponent(dispatch.waUrl).includes('ليلى حسن'));
+  assert.ok(dispatch.smsUrl.startsWith('sms:+201112223334?body='));
+});
+
+test('custom readyWaTemplate, feedbackWaTemplate, feedback normalization, and adjustment summary work end to end', () => {
+  const readyCustomer = {
+    name: 'سيف الدين',
+    phone: '01099887766',
+    frame: 'Carrera Gold',
+    lens: 'Crizal',
+    total: 2000,
+    paid: 1500,
+    status: 4,
+  };
+  const trackingUrl = 'https://mido-optics.web.app/#track-tokready99';
+
+  const customReadyMsg = renderReadyPickupMessage({
+    template: 'يا {name} نظارتك ({frame}) جاهزة في {shop}! الباقي {rest} ج — الرابط {link}',
+    customer: readyCustomer,
+    trackingUrl,
+    shopName: 'Mido Pro',
+  });
+  assert.equal(
+    customReadyMsg,
+    'يا سيف الدين نظارتك (Carrera Gold) جاهزة في Mido Pro! الباقي 500 ج — الرابط https://mido-optics.web.app/#track-tokready99'
+  );
+
+  const stage4Custom = buildStageWhatsAppDispatch({
+    customer: readyCustomer,
+    trackingUrl,
+    readyTemplate: 'أهلاً {name}، تعال استلم نظارتك من {shop}',
+    shopName: 'Mido Pro',
+  });
+  assert.equal(stage4Custom.isReadyNotification, true);
+  assert.ok(decodeURIComponent(stage4Custom.waUrl).includes('أهلاً سيف الدين، تعال استلم نظارتك من Mido Pro'));
+
+  const directCustomWa = buildWhatsAppUrl({
+    customer: readyCustomer,
+    trackingUrl,
+    readyTemplate: 'استلم نظارتك يا {name} من {shop}',
+    shopName: 'Mido Pro',
+  });
+  assert.ok(decodeURIComponent(directCustomWa).includes('استلم نظارتك يا سيف الدين من Mido Pro'));
+
+  const feedbackMsg = renderFeedbackWhatsAppMessage({
+    template: 'شكراً يا {name} على ثقتك في {shop}، قيّم {frame} عبر {link}',
+    customer: readyCustomer,
+    trackingUrl,
+    shopName: 'Mido Pro',
+  });
+  assert.equal(
+    feedbackMsg,
+    `شكراً يا سيف الدين على ثقتك في Mido Pro، قيّم Carrera Gold عبر ${trackingUrl}`
+  );
+
+  const feedbackDispatch = buildFeedbackWhatsAppDispatch({
+    customer: readyCustomer,
+    trackingUrl,
+    template: 'قيّم تجربتك يا {name}: {link}',
+    shopName: 'Mido Pro',
+  });
+  assert.ok(feedbackDispatch.waUrl.startsWith('https://wa.me/201099887766?text='));
+  assert.ok(feedbackDispatch.smsUrl.startsWith('sms:+201099887766?body='));
+  assert.ok(decodeURIComponent(feedbackDispatch.waUrl).includes(trackingUrl));
+
+  assert.equal(sanitizeFeedbackRating(7), 5);
+  assert.equal(sanitizeFeedbackRating(0), 5);
+  assert.equal(sanitizeFeedbackRating(3.6), 4);
+  assert.equal(normalizeAdjustmentStatus('pending', false), 'none');
+  assert.equal(normalizeAdjustmentStatus('resolved', true), 'resolved');
+  assert.equal(normalizeAdjustmentStatus('other', true), 'pending');
+
+  const fbPending = normalizeOrderFeedbackRecord({
+    tok: 'tokready99',
+    customerId: 'c_1',
+    customerName: 'سيف الدين',
+    serviceRating: 4,
+    glassesRating: 5,
+    needsAdjustment: true,
+    adjustmentDetails: 'ضبط استقامة الشمبر',
+    adjustmentStatus: 'pending',
+    comment: 'عدسات ممتازة',
+  });
+  const fbResolved = normalizeOrderFeedbackRecord({
+    tok: 'tokdone888',
+    customerId: 'c_2',
+    customerName: 'مريم',
+    serviceRating: 5,
+    glassesRating: 5,
+    needsAdjustment: true,
+    adjustmentDetails: 'مخدات الأنف',
+    adjustmentStatus: 'resolved',
+  });
+  assert.ok(fbPending);
+  assert.ok(fbResolved);
+  assert.equal(normalizeOrderFeedbackRecord({ tok: 'short' }), null);
+
+  const summary = summarizeOrderFeedbacks([fbPending, fbResolved]);
+  assert.equal(summary.totalCount, 2);
+  assert.equal(summary.avgServiceRating, 4.5);
+  assert.equal(summary.avgGlassesRating, 5);
+  assert.equal(summary.pendingAdjustmentCount, 1);
+  assert.equal(summary.resolvedAdjustmentCount, 1);
+});
+
+test('countUnreadOrPendingFeedbacks, filterOrderFeedbacks, and buildReviewReplyWhatsAppUrl support Reviews inbox workflows', () => {
+  const fbOldResolved = normalizeOrderFeedbackRecord({
+    tok: 'tokold0001',
+    customerId: 'c_old',
+    customerName: 'طارق علي',
+    serviceRating: 5,
+    glassesRating: 5,
+    needsAdjustment: true,
+    adjustmentDetails: 'ضبط الأذرع',
+    adjustmentStatus: 'resolved',
+    comment: 'ممتاز جداً',
+    submittedAtMs: 1_000_000,
+  });
+  const fbNewMessage = normalizeOrderFeedbackRecord({
+    tok: 'toknew0002',
+    customerId: 'c_new',
+    customerName: 'منى عادل',
+    serviceRating: 3,
+    glassesRating: 4,
+    needsAdjustment: false,
+    comment: 'التعامل راقٍ وسريع',
+    submittedAtMs: 3_000_000,
+  });
+  const fbOldPending = normalizeOrderFeedbackRecord({
+    tok: 'tokpend003',
+    customerId: 'c_pend',
+    customerName: 'حسن كريم',
+    serviceRating: 4,
+    glassesRating: 3,
+    needsAdjustment: true,
+    adjustmentDetails: 'تعديل مخدات الأنف',
+    adjustmentStatus: 'pending',
+    comment: 'تحتاج ضبط بسيط',
+    submittedAtMs: 1_500_000,
+  });
+  assert.ok(fbOldResolved && fbNewMessage && fbOldPending);
+
+  const list = [fbOldResolved, fbNewMessage, fbOldPending];
+  const lastSeenAtMs = 2_000_000;
+
+  // fbNewMessage is unread (3M > 2M), fbOldPending has pending adjustment -> 2
+  assert.equal(countUnreadOrPendingFeedbacks(list, lastSeenAtMs), 2);
+
+  // Sorted newest first
+  assert.deepEqual(
+    filterOrderFeedbacks(list, 'all', '', lastSeenAtMs).map((f) => f.tok),
+    ['toknew0002', 'tokpend003', 'tokold0001']
+  );
+
+  // Unread or pending adjustment
+  assert.deepEqual(
+    filterOrderFeedbacks(list, 'unread', '', lastSeenAtMs).map((f) => f.tok),
+    ['toknew0002', 'tokpend003']
+  );
+
+  // Needs adjustment filter
+  assert.deepEqual(
+    filterOrderFeedbacks(list, 'needs_adjustment', '', lastSeenAtMs).map((f) => f.tok),
+    ['tokpend003']
+  );
+
+  // Top rated filter (>= 4 on both ratings)
+  assert.deepEqual(
+    filterOrderFeedbacks(list, 'top_rated', '', lastSeenAtMs).map((f) => f.tok),
+    ['tokold0001']
+  );
+
+  // Search by customer comment / adjustment details
+  assert.deepEqual(
+    filterOrderFeedbacks(list, 'all', 'مخدات الأنف', lastSeenAtMs).map((f) => f.tok),
+    ['tokpend003']
+  );
+
+  const adjReplyUrl = buildReviewReplyWhatsAppUrl({
+    customerName: 'حسن كريم',
+    phone: '01012345678',
+    needsAdjustment: true,
+    shopName: 'Mido Pro',
+  });
+  assert.ok(adjReplyUrl.startsWith('https://wa.me/201012345678?text='));
+  assert.ok(decodeURIComponent(adjReplyUrl).includes('لتنسيق الضبط المطلوب'));
+
+  const thankReplyUrl = buildReviewReplyWhatsAppUrl({
+    customerName: 'طارق علي',
+    phone: '01099998888',
+    needsAdjustment: false,
+    shopName: 'Mido Pro',
+  });
+  assert.ok(decodeURIComponent(thankReplyUrl).includes('شكراً جزيلاً لتقييمك الرائع'));
+});
+
+
+
 
 
 

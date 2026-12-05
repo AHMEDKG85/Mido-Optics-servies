@@ -24,6 +24,7 @@ export interface CustomerRecord {
   l: EyeTuple;
   add?: string;
   ipd?: string;
+  birthday?: string;
   usageType?: UsageType;
   status: number;
   hist: Array<number | null>;
@@ -94,9 +95,37 @@ export interface ShopSettings {
   shopName: string;
   autoWhatsApp: boolean;
   waTemplate: string;
+  readyWaTemplate?: string;
+  feedbackWaTemplate?: string;
+  birthdayWaTemplate?: string;
   publicBaseUrl: string;
   websiteUrl?: string;
   autoTransferWebOrdersToWhatsApp?: boolean;
+}
+
+export type AdjustmentStatus = 'none' | 'pending' | 'resolved';
+
+export interface OrderFeedbackRecord {
+  tok: string;
+  ownerId?: string;
+  customerId: string;
+  customerName: string;
+  serviceRating: number;
+  glassesRating: number;
+  needsAdjustment: boolean;
+  adjustmentDetails: string;
+  comment: string;
+  adjustmentStatus: AdjustmentStatus;
+  submittedAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface OrderFeedbackInput {
+  serviceRating: number;
+  glassesRating: number;
+  needsAdjustment: boolean;
+  adjustmentDetails?: string;
+  comment?: string;
 }
 
 export type PriceItemCategory = 'frame' | 'lens' | 'service';
@@ -268,11 +297,13 @@ export type NavPage =
   | 'customers'
   | 'orders'
   | 'web-orders'
+  | 'reviews'
   | 'repairs'
   | 'repair-orders'
   | 'archive'
   | 'prices'
   | 'stats'
+  | 'settings'
   | 'sync-status'
   | 'web-control';
 
@@ -336,6 +367,15 @@ export const REPAIR_STAGES = [
 
 export const DEFAULT_WA_TEMPLATE =
   'أهلاً {name}، طلب نظارتك في {shop} وصل الآن لمرحلة: «{status}».\nتابع حالة نظارتك خطوة بخطوة من هنا:\n{link}';
+
+export const DEFAULT_READY_WA_TEMPLATE =
+  'أهلاً {name}، يسعدنا إبلاغك بأن نظارتك في {shop} أصبحت جاهزة للاستلام الآن!{details}\nمن فضلك توجّه إلى الفرع لاستلام نظارتك.{payment}\nرابط المتابعة:\n{link}';
+
+export const DEFAULT_FEEDBACK_WA_TEMPLATE =
+  'أهلاً {name}، سعدنا بتسليم نظارتك من {shop} ونتمنى لك رؤية مريحة دائماً!\nيهمنا رأيك جداً: يمكنك تقييم النظارة والخدمة أو إبلاغنا إذا كان هناك أي شيء يحتاج ضبط أو تعديل من هنا:\n{link}';
+
+export const DEFAULT_BIRTHDAY_WA_TEMPLATE =
+  'كل سنة وأنت طيب يا {name}! بمناسبة عيد ميلادك، يتمنى لك {shop} عاماً مليئاً بالسعادة والصحة، ويسعدنا دائماً خدمتك بعروضنا المميزة.';
 
 export interface LensSheet {
   id: string;

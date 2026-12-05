@@ -85,6 +85,11 @@
           "maxLength": 16,
           "description": "Optional interpupillary distance (IPD) measurement."
         },
+        "birthday": {
+          "type": "string",
+          "maxLength": 20,
+          "description": "Optional customer birthday date (YYYY-MM-DD)."
+        },
         "usageType": {
           "type": "string",
           "enum": ["distance", "reading", ""],
@@ -305,7 +310,22 @@
         "waTemplate": {
           "type": "string",
           "maxLength": 600,
-          "description": "Customizable Arabic WhatsApp message template."
+          "description": "Customizable Arabic WhatsApp order progress message template."
+        },
+        "readyWaTemplate": {
+          "type": "string",
+          "maxLength": 600,
+          "description": "Customizable Arabic WhatsApp ready-for-pickup message template."
+        },
+        "feedbackWaTemplate": {
+          "type": "string",
+          "maxLength": 600,
+          "description": "Customizable Arabic WhatsApp post-delivery rating and adjustment request message template."
+        },
+        "birthdayWaTemplate": {
+          "type": "string",
+          "maxLength": 600,
+          "description": "Customizable Arabic WhatsApp birthday greeting template."
         },
         "publicBaseUrl": {
           "type": "string",
@@ -798,6 +818,101 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "OrderFeedback": {
+      "title": "OrderFeedback",
+      "description": "Post-delivery customer rating for glasses & service and optional adjustment request, keyed by public tracking token.",
+      "type": "object",
+      "properties": {
+        "tok": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_-]+$",
+          "description": "Order tracking token matching document ID."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$",
+          "description": "Firebase Auth UID of the shop owner."
+        },
+        "customerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_-]+$",
+          "description": "Reference to parent Customer document ID."
+        },
+        "customerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Customer display name without PII."
+        },
+        "serviceRating": {
+          "type": "integer",
+          "description": "Customer service rating from 1 to 5."
+        },
+        "glassesRating": {
+          "type": "integer",
+          "description": "Glasses quality and lenses rating from 1 to 5."
+        },
+        "needsAdjustment": {
+          "type": "boolean",
+          "description": "Whether the customer reported something needing adjustment or service follow-up."
+        },
+        "adjustmentDetails": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Optional customer description of what needs adjustment."
+        },
+        "comment": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Optional overall customer review comment."
+        },
+        "adjustmentStatus": {
+          "type": "string",
+          "enum": ["none", "pending", "resolved"],
+          "description": "Resolution workflow status for requested adjustments."
+        },
+        "submittedAtMs": {
+          "type": "number",
+          "description": "Client submission timestamp in milliseconds."
+        },
+        "updatedAtMs": {
+          "type": "number",
+          "description": "Client last update timestamp in milliseconds."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last update timestamp."
+        }
+      },
+      "required": [
+        "tok",
+        "ownerId",
+        "customerId",
+        "customerName",
+        "serviceRating",
+        "glassesRating",
+        "needsAdjustment",
+        "adjustmentDetails",
+        "comment",
+        "adjustmentStatus",
+        "submittedAtMs",
+        "updatedAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -812,6 +927,12 @@
         "$ref": "#/entities/TrackOrder"
       },
       "description": "Non-PII public tracking view for a specific order token, readable only via direct get by token."
+    },
+    "/orderFeedback/{trackId}": {
+      "schema": {
+        "$ref": "#/entities/OrderFeedback"
+      },
+      "description": "Post-delivery glasses & service ratings and adjustment requests keyed by unguessable order tracking token."
     },
     "/settings/{userId}": {
       "schema": {

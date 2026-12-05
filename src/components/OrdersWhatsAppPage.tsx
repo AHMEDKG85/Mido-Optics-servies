@@ -1,11 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { User } from 'firebase/auth';
 import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
-  Bell,
-  BellOff,
+  Cake,
   Calendar,
   CheckCircle2,
   Copy,
@@ -17,37 +15,33 @@ import {
   Printer,
   QrCode,
   Search,
-  Settings2,
   Share2,
-  Sparkles,
 } from 'lucide-react';
 import {
   CustomerRecord,
-  DEFAULT_WA_TEMPLATE,
+  DEFAULT_BIRTHDAY_WA_TEMPLATE,
   LensInventorySnapshot,
   ORDER_STAGES,
   ShopSettings,
   USAGE_TYPE_LABELS,
 } from '../types/optics';
 import {
-  AuthErrorSummary,
+  buildBirthdayWhatsAppDispatch,
   buildStageWhatsAppDispatch,
   buildTrackingUrl,
   buildWhatsAppUrl,
+  collectTodaysBirthdays,
+  formatArabicBirthday,
   formatArabicDateTime,
   formatArabicPickupDate,
   getPickupUrgency,
-  renderWhatsAppMessage,
-  resolvePublicOrigin,
 } from '../utils/optics';
-import { NotificationPermissionState } from '../hooks/usePickupNotifications';
 import {
   copyReceiptImageToClipboard,
   shareReceiptImageWithLink,
   triggerImageDownload,
 } from '../utils/receiptImage';
 import { EyeLensStatusBadge } from './EyeLensStatusBadge';
-import { LensInventoryPanel } from './LensInventoryPanel';
 
 export interface WhatsAppDispatchItem {
   customer: CustomerRecord;
@@ -68,33 +62,14 @@ interface OrdersWhatsAppPageProps {
   settings: ShopSettings;
   isCloudSignedIn: boolean;
   pendingDispatch: WhatsAppDispatchItem | null;
-  notificationPermission: NotificationPermissionState;
-  notificationsEnabled: boolean;
-  dueTodayCount: number;
-  overdueCount: number;
-  lensBridge: {
-    lensUser: User | null;
-    inventory: LensInventorySnapshot | null;
-    summary: { sheetCount: number; stockedPowersCount: number; totalUnits: number };
-    connecting: boolean;
-    authError: AuthErrorSummary | null;
-    syncError: string | null;
-    firebaseProjectId: string;
-    connectCloud: () => Promise<boolean>;
-    disconnectCloud: () => Promise<void>;
-    importJsonText: (jsonText: string) => LensInventorySnapshot;
-    clearInventory: () => void;
-    dismissError: () => void;
-  };
-  onEnableNotifications: () => Promise<void>;
-  onToggleNotifications: () => void;
-  onSendReminderNow: () => Promise<void>;
+  lensInventory: LensInventorySnapshot | null;
   onClearDispatch: () => void;
-  onUpdateSettings: (patch: Partial<ShopSettings>) => Promise<void>;
   onAdvanceStage: (customerId: string, nextStage: number) => void;
   onMarkDelivered: (customerId: string) => void;
   onOpenOrderModal: (customer: CustomerRecord) => void;
   onOpenInvoice: (customer: CustomerRecord) => void;
+  pendingAdjustmentCount?: number;
+  onOpenReviews?: () => void;
   onToast: (msg: string) => void;
 }
 
@@ -103,27 +78,18 @@ export const OrdersWhatsAppPage: React.FC<OrdersWhatsAppPageProps> = ({
   settings,
   isCloudSignedIn,
   pendingDispatch,
-  notificationPermission,
-  notificationsEnabled,
-  dueTodayCount,
-  overdueCount,
-  lensBridge,
-  onEnableNotifications,
-  onToggleNotifications,
-  onSendReminderNow,
+  lensInventory,
   onClearDispatch,
-  onUpdateSettings,
   onAdvanceStage,
   onMarkDelivered,
   onOpenOrderModal,
   onOpenInvoice,
+  pendingAdjustmentCount = 0,
+  onOpenReviews,
   onToast,
 }) => {
   const [filter, setFilter] = useState<'all' | 'active' | 'ready' | 'due'>('all');
   const [search, setSearch] = useState('');
-  const [showTemplateEditor, setShowTemplateEditor] = useState(false);
-  const [templateDraft, setTemplateDraft] = useState(settings.waTemplate);
-  const [publicBaseUrlDraft, setPublicBaseUrlDraft] = useState(settings.publicBaseUrl || '');
   const dispatchCardRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -137,6 +103,9 @@ export const OrdersWhatsAppPage: React.FC<OrdersWhatsAppPageProps> = ({
 
   // Orders page only lists non-delivered orders; delivered customers remain in Customers page
   const activeOrders = customers.filter((c) => !c.delivered);
+
+  // Birthday reminders apply across all saved customers (active & past delivered)
+  const todaysBirthdays = collectTodaysBirthdays(customers);
 
   const urgentOrders = activeOrders.filter((c) => {
     const u = getPickupUrgency(c.pickupDate, c.delivered);
@@ -169,214 +138,131 @@ export const OrdersWhatsAppPage: React.FC<OrdersWhatsAppPageProps> = ({
     }
   };
 
-  const handleSaveTemplate = async () => {
-    await onUpdateSettings({
-      waTemplate: templateDraft || DEFAULT_WA_TEMPLATE,
-      publicBaseUrl: publicBaseUrlDraft.trim(),
-    });
-    setShowTemplateEditor(false);
-    onToast('تم حفظ إعدادات الرسالة والرابط ومزامنتها');
-  };
-
-  const insertToken = (token: string) => {
-    setTemplateDraft((prev) => `${prev}${prev.endsWith(' ') || prev === '' ? '' : ' '}${token}`);
-  };
-
   return (
     <section aria-label="متابعة الطلبات وإرسال واتساب تلقائي" className="space-y-5">
-      {/* Auto-WhatsApp Control Panel */}
-      <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#15232f] p-4 sm:p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="space-y-1">
-            <h2 className="text-base sm:text-lg font-extrabold flex items-center gap-2">
-              <MessageCircle className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
-              <span>الإرسال التلقائي لرابط المتابعة عبر واتساب</span>
-            </h2>
-            <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
-              عند إضافة عميل جديد أو ترقية مرحلة النظارة، يتم تجهيز رسالة واتساب برابط المتابعة المباشر تلقائياً.
-            </p>
-          </div>
 
-          <div className="flex items-center gap-2.5 flex-wrap">
-            <button
-              type="button"
-              role="switch"
-              aria-checked={settings.autoWhatsApp}
-              onClick={() =>
-                void onUpdateSettings({ autoWhatsApp: !settings.autoWhatsApp })
-              }
-              className={`min-h-[44px] px-4 py-2 rounded-xl text-xs sm:text-sm font-bold inline-flex items-center gap-2 border transition-colors cursor-pointer ${
-                settings.autoWhatsApp
-                  ? 'bg-emerald-600 border-emerald-600 text-white'
-                  : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
-              }`}
-            >
-              <Sparkles className="w-4 h-4" />
-              <span>
-                {settings.autoWhatsApp ? 'الإرسال التلقائي: مُفعّل' : 'الإرسال التلقائي: متوقف'}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setTemplateDraft(settings.waTemplate);
-                setPublicBaseUrlDraft(settings.publicBaseUrl || '');
-                setShowTemplateEditor((v) => !v);
-              }}
-              aria-expanded={showTemplateEditor}
-              className="min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#192b3b] text-slate-700 dark:text-slate-200 text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 hover:border-[#c9a24b] cursor-pointer"
-            >
-              <Settings2 className="w-4 h-4 text-[#c9a24b]" />
-              <span>تخصيص الرسالة</span>
-            </button>
-          </div>
-        </div>
-
-        {showTemplateEditor && (
-          <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-3">
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <span className="text-slate-500 dark:text-slate-400">إدراج متغير:</span>
-              {[
-                ['{name}', 'اسم العميل'],
-                ['{status}', 'المرحلة الحالية'],
-                ['{link}', 'رابط المتابعة'],
-                ['{frame}', 'الشمبر'],
-                ['{rest}', 'المبلغ المتبقي'],
-              ].map(([token, label]) => (
-                <button
-                  key={token}
-                  type="button"
-                  onClick={() => insertToken(token)}
-                  className="px-2.5 py-1 rounded-lg bg-[#e3f2fb] dark:bg-[#1b3042] text-[#8f6c1e] dark:text-[#e8cf8b] font-semibold cursor-pointer hover:opacity-85"
-                >
-                  {label} ({token})
-                </button>
-              ))}
-            </div>
-            <textarea
-              rows={3}
-              value={templateDraft}
-              onChange={(e) => setTemplateDraft(e.target.value)}
-              aria-label="نص قالب رسالة الواتساب"
-              className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-[#f3f9fd] dark:bg-[#0d1722] p-3 text-sm focus:outline-none focus:border-[#c9a24b]"
-            />
-            <div className="space-y-1">
-              <label
-                htmlFor="public-base-url"
-                className="block text-xs font-semibold text-slate-600 dark:text-slate-300"
-              >
-                رابط الموقع العام لروابط المتابعة (اختياري — اتركه فارغاً لاستخدام الرابط التلقائي)
-              </label>
-              <input
-                id="public-base-url"
-                type="url"
-                dir="ltr"
-                value={publicBaseUrlDraft}
-                onChange={(e) => setPublicBaseUrlDraft(e.target.value)}
-                placeholder={resolvePublicOrigin(origin)}
-                className="w-full min-h-[40px] rounded-xl border border-slate-200 dark:border-slate-700 bg-[#f3f9fd] dark:bg-[#0d1722] px-3 text-xs font-mono-num focus:outline-none focus:border-[#c9a24b]"
-              />
-            </div>
-            <div className="flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setTemplateDraft(DEFAULT_WA_TEMPLATE)}
-                className="min-h-[40px] px-3.5 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-              >
-                استعادة الافتراضي
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleSaveTemplate()}
-                className="min-h-[40px] px-4 rounded-xl bg-[#c9a24b] text-white text-xs font-bold cursor-pointer"
-              >
-                حفظ القالب
-              </button>
+      {/* Pending Customer Adjustment Requests Alert */}
+      {pendingAdjustmentCount > 0 && (
+        <div
+          role="alert"
+          aria-label="طلبات ضبط بعد التسليم"
+          className="rounded-2xl border border-amber-300 dark:border-amber-700 bg-amber-50/90 dark:bg-amber-950/35 p-4 flex flex-wrap items-center justify-between gap-3"
+        >
+          <div className="flex items-start gap-3">
+            <span className="w-9 h-9 rounded-xl bg-amber-500 text-white grid place-items-center shrink-0">
+              <AlertTriangle className="w-5 h-5" />
+            </span>
+            <div>
+              <p className="text-sm font-extrabold text-amber-900 dark:text-amber-200">
+                يوجد {pendingAdjustmentCount}{' '}
+                {pendingAdjustmentCount === 1
+                  ? 'عميل طلب ضبطاً بعد الاستلام'
+                  : 'عملاء طلبوا ضبطاً بعد الاستلام'}
+              </p>
+              <p className="text-xs text-amber-800/90 dark:text-amber-300/90 mt-0.5">
+                افتح صفحة التقييمات لمراجعة رسالة العميل وتفاصيل الضبط المطلوب.
+              </p>
             </div>
           </div>
-        )}
-      </div>
-
-      {/* Browser Web Notifications Panel for Overdue & Due-Today Orders */}
-      <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#15232f] p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">
-        <div className="space-y-1">
-          <h2 className="text-base font-extrabold flex items-center gap-2">
-            {notificationPermission === 'granted' && notificationsEnabled ? (
-              <Bell className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
-            ) : (
-              <BellOff className="w-5 h-5 text-[#c9a24b]" />
-            )}
-            <span>تنبيهات المتصفح لمواعيد الاستلام</span>
-          </h2>
-          <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
-            {notificationPermission === 'unsupported'
-              ? 'هذا المتصفح لا يدعم إشعارات الويب.'
-              : notificationPermission === 'denied'
-              ? 'تم حظر الإشعارات من المتصفح — اسمح بالإشعارات من إعدادات الموقع في شريط العنوان.'
-              : overdueCount > 0 || dueTodayCount > 0
-              ? `يوجد حالياً ${overdueCount} طلب متأخر و ${dueTodayCount} طلب موعد استلامه اليوم.`
-              : 'تُرسل تنبيهات تلقائية عند اقتراب أو تأخر أي موعد تسليم.'}
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {notificationPermission === 'granted' ? (
-            <>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={notificationsEnabled}
-                onClick={onToggleNotifications}
-                className={`min-h-[40px] px-3.5 py-1.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 border cursor-pointer ${
-                  notificationsEnabled
-                    ? 'bg-emerald-600 border-emerald-600 text-white'
-                    : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
-                }`}
-              >
-                <Bell className="w-4 h-4" />
-                <span>
-                  {notificationsEnabled ? 'التنبيهات: مُفعّلة' : 'التنبيهات: متوقفة'}
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => void onSendReminderNow()}
-                className="min-h-[40px] px-3.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#192b3b] text-xs font-semibold text-slate-700 dark:text-slate-200 hover:border-[#c9a24b] cursor-pointer"
-              >
-                إرسال تذكير الآن
-              </button>
-            </>
-          ) : (
+          {onOpenReviews && (
             <button
               type="button"
-              disabled={notificationPermission === 'unsupported'}
-              onClick={() => void onEnableNotifications()}
-              className="min-h-[40px] px-4 py-1.5 rounded-xl bg-gradient-to-br from-[#d9b65c] to-[#a8832f] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              onClick={onOpenReviews}
+              className="min-h-[40px] px-3.5 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold cursor-pointer whitespace-nowrap"
             >
-              <Bell className="w-4 h-4" />
-              <span>تفعيل تنبيهات المتصفح</span>
+              مراجعة طلبات الضبط
             </button>
           )}
         </div>
-      </div>
+      )}
 
-      {/* Lens Inventory Integration Panel */}
-      <LensInventoryPanel
-        lensUser={lensBridge.lensUser}
-        inventory={lensBridge.inventory}
-        summary={lensBridge.summary}
-        connecting={lensBridge.connecting}
-        authError={lensBridge.authError}
-        syncError={lensBridge.syncError}
-        firebaseProjectId={lensBridge.firebaseProjectId}
-        onConnectCloud={lensBridge.connectCloud}
-        onDisconnectCloud={lensBridge.disconnectCloud}
-        onImportJsonText={lensBridge.importJsonText}
-        onClearInventory={lensBridge.clearInventory}
-        onDismissError={lensBridge.dismissError}
-        onToast={onToast}
-      />
+      {/* Customer Birthdays Today (only shown when a customer has a birthday today) */}
+      {todaysBirthdays.length > 0 && (
+        <div
+          role="region"
+          aria-label="تهنئة أعياد ميلاد العملاء اليوم"
+          className="rounded-2xl border border-[#c9a24b] bg-[#fbf6ea] dark:bg-[#1a2936] p-4 sm:p-5 space-y-3"
+        >
+          <div className="space-y-1">
+            <h2 className="text-base font-extrabold flex items-center gap-2">
+              <Cake className="w-5 h-5 text-[#c9a24b]" />
+              <span>
+                أعياد ميلاد العملاء اليوم ({todaysBirthdays.length})
+              </span>
+            </h2>
+            <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
+              {`يوجد ${todaysBirthdays.length} ${todaysBirthdays.length === 1 ? 'عميل عيد ميلاده اليوم' : 'عملاء عيد ميلادهم اليوم'} — أرسل التهنئة المخصصة عبر واتساب بضغطة واحدة.`}
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+            {todaysBirthdays.map((c) => {
+              const dispatch = buildBirthdayWhatsAppDispatch({
+                customer: c,
+                template: settings.birthdayWaTemplate || DEFAULT_BIRTHDAY_WA_TEMPLATE,
+                shopName: settings.shopName,
+              });
+              return (
+                <div
+                  key={`bday-${c.id}`}
+                  className="rounded-xl border border-[#e3cc92] dark:border-[#6e5621] bg-white dark:bg-[#15232f] p-3.5 space-y-2.5"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="font-bold text-sm truncate">{c.name}</p>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-2 flex-wrap mt-0.5">
+                        <span dir="ltr" className="font-mono-num">
+                          {c.phone || 'بدون رقم هاتف'}
+                        </span>
+                        {c.birthday && (
+                          <>
+                            <span>·</span>
+                            <span className="tabular-nums">
+                              تاريخ الميلاد: {formatArabicBirthday(c.birthday)}
+                            </span>
+                          </>
+                        )}
+                      </p>
+                    </div>
+                  </div>
+                  <p className="text-xs text-slate-700 dark:text-slate-200 bg-[#f3f9fd] dark:bg-[#0d1722] rounded-xl p-2.5 whitespace-pre-line leading-relaxed">
+                    {dispatch.message}
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <a
+                      href={dispatch.waUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flex-1 min-w-[140px] min-h-[40px] px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
+                    >
+                      <MessageCircle className="w-4 h-4 shrink-0" />
+                      <span>إرسال تهنئة واتساب</span>
+                    </a>
+                    <a
+                      href={dispatch.smsUrl}
+                      className="min-h-[40px] px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold inline-flex items-center gap-1 transition-colors"
+                    >
+                      <MessageSquare className="w-3.5 h-3.5" />
+                      <span>SMS</span>
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleCopy(dispatch.message, `تم نسخ تهنئة عيد ميلاد ${c.name}`)
+                      }
+                      aria-label={`نسخ تهنئة ${c.name}`}
+                      className="min-h-[40px] px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#192b3b] text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer hover:border-[#c9a24b]"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>نسخ</span>
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Auto-Prepared Customer Phone Dispatch Card */}
       {pendingDispatch && (
@@ -646,6 +532,7 @@ export const OrdersWhatsAppPage: React.FC<OrdersWhatsAppPageProps> = ({
               customer: c,
               trackingUrl,
               template: settings.waTemplate,
+              readyTemplate: settings.readyWaTemplate,
               shopName: settings.shopName,
             });
             const isReady = stage === 4;
@@ -749,18 +636,18 @@ export const OrdersWhatsAppPage: React.FC<OrdersWhatsAppPageProps> = ({
                     </div>
                   )}
 
-                  {lensBridge.inventory && (
+                  {lensInventory && (
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
                       <EyeLensStatusBadge
                         eye="R"
                         tuple={c.r}
-                        inventory={lensBridge.inventory}
+                        inventory={lensInventory}
                         compact
                       />
                       <EyeLensStatusBadge
                         eye="L"
                         tuple={c.l}
-                        inventory={lensBridge.inventory}
+                        inventory={lensInventory}
                         compact
                       />
                     </div>
@@ -823,6 +710,7 @@ export const OrdersWhatsAppPage: React.FC<OrdersWhatsAppPageProps> = ({
                           customer: c,
                           trackingUrl,
                           template: settings.waTemplate,
+                          readyTemplate: settings.readyWaTemplate,
                           shopName: settings.shopName,
                         }).message,
                         'تم نسخ رسالة المتابعة والرابط'

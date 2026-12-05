@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Copy, MessageCircle, MessageSquare, Printer, Share2 } from 'lucide-react';
+import { Copy, ExternalLink, MessageCircle, MessageSquare, Printer, Share2, Star } from 'lucide-react';
 import { Header } from './components/Header';
 import { SyncToolbar } from './components/SyncToolbar';
 import { CustomersPage } from './components/CustomersPage';
@@ -13,11 +13,11 @@ import {
   RepairWhatsAppDispatchItem,
 } from './components/RepairOrdersWhatsAppPage';
 import { ArchivePage } from './components/ArchivePage';
+import { ReviewsPage } from './components/ReviewsPage';
 import { PriceListPage } from './components/PriceListPage';
 import { StatsDashboardPage } from './components/StatsDashboardPage';
 import { SyncStatusPage } from './components/SyncStatusPage';
-import { WebControlPanelPage } from './components/WebControlPanelPage';
-import { WebOrdersPage } from './components/WebOrdersPage';
+import { SettingsPage } from './components/SettingsPage';
 import { CustomerFormModal } from './components/CustomerFormModal';
 import { RepairFormModal } from './components/RepairFormModal';
 import { OrderDetailModal } from './components/OrderDetailModal';
@@ -28,14 +28,23 @@ import { useLensInventory } from './hooks/useLensInventory';
 import { usePickupNotifications } from './hooks/usePickupNotifications';
 import firebaseConfig from '../firebase-applet-config.json';
 import { signInWithGoogle, signOutUser } from './lib/firebase';
-import { AppPage, CustomerRecord, NavPage, RepairRecord, WebOrder } from './types/optics';
+import {
+  AppPage,
+  CustomerRecord,
+  NavPage,
+  OrderFeedbackRecord,
+  RepairRecord,
+} from './types/optics';
 import {
   AuthErrorSummary,
+  buildFeedbackWhatsAppDispatch,
   buildRepairStageWhatsAppDispatch,
   buildRepairTrackingUrl,
   buildStageWhatsAppDispatch,
   buildTrackingUrl,
+  countUnreadOrPendingFeedbacks,
   formatFirebaseAuthError,
+  summarizeOrderFeedbacks,
 } from './utils/optics';
 import {
   copyReceiptImageToClipboard,
@@ -55,19 +64,31 @@ function parseHashRoute(hash: string): { page: AppPage; trackToken: string | nul
   }
   if (
     clean === 'orders' ||
-    clean === 'web-orders' ||
+    clean === 'reviews' ||
     clean === 'repairs' ||
     clean === 'repair-orders' ||
     clean === 'archive' ||
     clean === 'prices' ||
     clean === 'stats' ||
     clean === 'sync-status' ||
-    clean === 'web-control' ||
+    clean === 'settings' ||
     clean === 'customers'
   ) {
     return { page: clean, trackToken: null };
   }
   return { page: 'customers', trackToken: null };
+}
+
+const REVIEWS_LAST_SEEN_STORAGE_KEY = 'mido_reviews_last_seen_v1';
+
+function getInitialReviewsLastSeenAt(): number {
+  try {
+    const raw = localStorage.getItem(REVIEWS_LAST_SEEN_STORAGE_KEY);
+    const parsed = raw ? Number(raw) : 0;
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  } catch {
+    return 0;
+  }
 }
 
 function getInitialTheme(): 'light' | 'dark' {
@@ -101,11 +122,28 @@ function MidoOpticsApp() {
   const [invoiceCustomerId, setInvoiceCustomerId] = useState<string | null>(null);
   const [invoiceRepairId, setInvoiceRepairId] = useState<string | null>(null);
   const [pendingDispatch, setPendingDispatch] = useState<WhatsAppDispatchItem | null>(null);
+  const [pendingFeedbackDispatch, setPendingFeedbackDispatch] = useState<{
+    customer: CustomerRecord;
+    trackingUrl: string;
+    message: string;
+    waUrl: string;
+    smsUrl: string;
+  } | null>(null);
   const [pendingRepairDispatch, setPendingRepairDispatch] =
     useState<RepairWhatsAppDispatchItem | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [authError, setAuthError] = useState<AuthErrorSummary | null>(null);
+  const [reviewsLastSeenAtMs, setReviewsLastSeenAtMs] = useState<number>(
+    getInitialReviewsLastSeenAt
+  );
+  const [visitReviewCutoffMs, setVisitReviewCutoffMs] = useState<number>(
+    getInitialReviewsLastSeenAt
+  );
+  const [incomingFeedbackAlert, setIncomingFeedbackAlert] =
+    useState<OrderFeedbackRecord | null>(null);
   const previousPageRef = useRef<NavPage>('customers');
+  const sessionStartedAtRef = useRef<number>(Date.now());
+  const knownFeedbackTokensRef = useRef<Set<string> | null>(null);
 
   const lensBridge = useLensInventory();
 
@@ -149,13 +187,63 @@ function MidoOpticsApp() {
     return () => window.clearTimeout(timer);
   }, [toastMsg]);
 
+  const markReviewsAsRead = useCallback((clearHighlight = false) => {
+    const now = Date.now();
+    setReviewsLastSeenAtMs(now);
+    if (clearHighlight) {
+      setVisitReviewCutoffMs(now);
+    }
+    try {
+      localStorage.setItem(REVIEWS_LAST_SEEN_STORAGE_KEY, String(now));
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  // Detect brand-new incoming customer feedback / messages during active session
+  useEffect(() => {
+    if (knownFeedbackTokensRef.current === null) {
+      knownFeedbackTokensRef.current = new Set(store.orderFeedbacks.map((fb) => fb.tok));
+      return;
+    }
+    const known = knownFeedbackTokensRef.current;
+    const newlyArrived = store.orderFeedbacks.filter((fb) => !known.has(fb.tok));
+    if (newlyArrived.length === 0) return;
+
+    for (const fb of newlyArrived) {
+      known.add(fb.tok);
+    }
+
+    const recentNewest = newlyArrived
+      .filter((fb) => fb.submittedAtMs >= sessionStartedAtRef.current - 15000)
+      .sort((a, b) => b.submittedAtMs - a.submittedAtMs)[0];
+
+    if (recentNewest) {
+      setIncomingFeedbackAlert(recentNewest);
+      if (routeState.page !== 'track' && routeState.page !== 'rtrack') {
+        showToast(`وصل تقييم جديد من العميل ${recentNewest.customerName}`);
+      }
+    }
+  }, [store.orderFeedbacks, routeState.page, showToast]);
+
+  // Clear header unread indicator on visiting #reviews while preserving in-page "new" labels during the visit
+  useEffect(() => {
+    if (routeState.page === 'reviews') {
+      setVisitReviewCutoffMs(reviewsLastSeenAtMs);
+      setIncomingFeedbackAlert(null);
+      markReviewsAsRead(false);
+    }
+    // Only trigger when switching into reviews page
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [routeState.page]);
+
   const navigate = useCallback((page: NavPage) => {
     previousPageRef.current = page;
     window.location.hash = `#${page}`;
     setRouteState({ page, trackToken: null });
   }, []);
 
-  const pickupNotifications = usePickupNotifications({
+  usePickupNotifications({
     customers: store.customers,
     shopName: store.settings.shopName,
     onNavigateToOrders: () => navigate('orders'),
@@ -186,6 +274,7 @@ function MidoOpticsApp() {
         customer: record,
         trackingUrl,
         template: store.settings.waTemplate,
+        readyTemplate: store.settings.readyWaTemplate,
         shopName: store.settings.shopName,
         forceReadyMessage: options?.readyPickup,
       });
@@ -232,7 +321,12 @@ function MidoOpticsApp() {
 
       return dispatch;
     },
-    [store.settings.waTemplate, store.settings.shopName, store.settings.publicBaseUrl]
+    [
+      store.settings.waTemplate,
+      store.settings.readyWaTemplate,
+      store.settings.shopName,
+      store.settings.publicBaseUrl,
+    ]
   );
 
   const prepareRepairWhatsAppDispatch = useCallback(
@@ -382,14 +476,36 @@ function MidoOpticsApp() {
     if (pendingDispatch?.customer.id === customerId) {
       setPendingDispatch(null);
     }
+    const trackingUrl = buildTrackingUrl(
+      window.location.origin,
+      window.location.pathname,
+      updated.tok,
+      store.settings.publicBaseUrl
+    );
+    const feedbackDispatch = buildFeedbackWhatsAppDispatch({
+      customer: updated,
+      trackingUrl,
+      template: store.settings.feedbackWaTemplate,
+      shopName: store.settings.shopName,
+    });
+    setPendingFeedbackDispatch({
+      customer: updated,
+      trackingUrl,
+      message: feedbackDispatch.message,
+      waUrl: feedbackDispatch.waUrl,
+      smsUrl: feedbackDispatch.smsUrl,
+    });
     showToast(
-      `تم استلام نظارة ${updated.name} وتحصيل المتبقي (خالص) ونقل الطلب إلى الأرشيف والإحصائيات`
+      `تم استلام نظارة ${updated.name} وتجهيز رسالة تقييم الخدمة والنظارة لإرسالها عبر واتساب`
     );
   };
 
   const handleRestoreOrder = (customerId: string) => {
     const updated = store.restoreCustomerOrder(customerId);
     if (!updated) return;
+    if (pendingFeedbackDispatch?.customer.id === customerId) {
+      setPendingFeedbackDispatch(null);
+    }
     showToast(`تم استرجاع طلب ${updated.name} إلى الطلبات النشطة`);
   };
 
@@ -508,47 +624,21 @@ function MidoOpticsApp() {
     showToast('تم تسجيل الخروج');
   };
 
-  const handleSignInStorefront = async () => {
-    setAuthError(null);
-    try {
-      await store.signInStorefront();
-      showToast('تم ربط حساب إدارة المتجر بنجاح، جاري مزامنة الموقع');
-    } catch (err) {
-      const hostname = typeof window !== 'undefined' ? window.location.hostname : '';
-      const summary = formatFirebaseAuthError(err, hostname);
-      setAuthError(summary);
-      showToast(summary.title);
-    }
-  };
-
-  const handleSignOutStorefront = async () => {
-    await store.signOutStorefront();
-    showToast('تم فصل حساب إدارة المتجر');
-  };
-
-  const handleTransferWebOrderToWhatsApp = (order: WebOrder) => {
-    const res = store.convertWebOrderToCustomer(order.id);
-    if (!res) return;
-    prepareWhatsAppDispatch(res.customer, { copyImage: true });
-    navigate('orders');
-    showToast(
-      res.isNew
-        ? `تم تحويل طلب #${order.orderCode} إلى متابعة وواتساب وتجهيز الوصل`
-        : `تم فتح متابعة واتساب لطلب ${res.customer.name}`
-    );
-  };
-
   // Public Customer or Repair Tracking Route (#track-<tok> / #rtrack-<tok>)
   if (
     (routeState.page === 'track' || routeState.page === 'rtrack') &&
     routeState.trackToken
   ) {
+    const matchedFeedback =
+      store.orderFeedbacks.find((fb) => fb.tok === routeState.trackToken) ?? null;
     return (
       <CustomerTrackView
         token={routeState.trackToken}
         mode={routeState.page === 'rtrack' ? 'repair' : 'customer'}
         localCustomers={store.customers}
         localRepairs={store.repairs}
+        localFeedback={matchedFeedback}
+        onSubmitFeedback={store.submitCustomerFeedback}
         onBack={() => navigate(previousPageRef.current)}
       />
     );
@@ -564,7 +654,11 @@ function MidoOpticsApp() {
     ? store.repairs.find((r) => r.id === invoiceRepairId) ?? null
     : null;
 
-  const pendingWebOrdersCount = store.webOrders.filter((o) => o.status === 'pending').length;
+  const feedbackSummary = summarizeOrderFeedbacks(store.orderFeedbacks);
+  const unreadReviewsCount = countUnreadOrPendingFeedbacks(
+    store.orderFeedbacks,
+    reviewsLastSeenAtMs
+  );
 
   return (
     <div className="app-print-root min-h-screen flex flex-col bg-[#f3f9fd] dark:bg-[#0d1722] text-[#1d2733] dark:text-[#eef3f8] pb-20 md:pb-8">
@@ -574,8 +668,8 @@ function MidoOpticsApp() {
           onNavigate={navigate}
           onAddCustomer={handleOpenAdd}
           shopName={store.settings.shopName}
-          pendingWebOrdersCount={pendingWebOrdersCount}
           syncIssuesCount={store.syncErrorLogs.length + store.pendingCount}
+          unreadReviewsCount={unreadReviewsCount}
         />
 
         <SyncToolbar
@@ -596,6 +690,49 @@ function MidoOpticsApp() {
         />
 
         <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 py-5 sm:py-6">
+          {incomingFeedbackAlert && routeState.page !== 'reviews' && (
+            <div
+              role="status"
+              aria-label="إشعار وصول تقييم جديد من العميل"
+              className="mb-4 rounded-2xl border border-[#c9a24b] bg-[#fbf6ea] dark:bg-[#1a2936] p-4 flex flex-wrap items-center justify-between gap-3"
+            >
+              <div className="min-w-0 flex-1 space-y-1">
+                <p className="text-xs sm:text-sm font-extrabold text-[#8f6c1e] dark:text-[#e8cf8b] flex items-center gap-1.5 flex-wrap">
+                  <Star className="w-4 h-4 fill-[#c9a24b] text-[#c9a24b]" />
+                  <span>وصل تقييم جديد من العميل: {incomingFeedbackAlert.customerName}</span>
+                  <span className="text-xs font-bold tabular-nums text-slate-600 dark:text-slate-300">
+                    · النظارة {incomingFeedbackAlert.glassesRating}/5 · الخدمة{' '}
+                    {incomingFeedbackAlert.serviceRating}/5
+                  </span>
+                </p>
+                {incomingFeedbackAlert.comment.trim() && (
+                  <p className="text-xs text-slate-700 dark:text-slate-200 line-clamp-2">
+                    «{incomingFeedbackAlert.comment.trim()}»
+                  </p>
+                )}
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIncomingFeedbackAlert(null);
+                    navigate('reviews');
+                  }}
+                  className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-gradient-to-br from-[#d9b65c] to-[#a8832f] text-white text-xs font-bold cursor-pointer whitespace-nowrap"
+                >
+                  فتح في صفحة تقييمات
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIncomingFeedbackAlert(null)}
+                  aria-label="إغلاق إشعار التقييم الجديد"
+                  className="text-xs font-semibold text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 px-2 py-1 cursor-pointer"
+                >
+                  إغلاق ✕
+                </button>
+              </div>
+            </div>
+          )}
           {pendingDispatch?.isReadyNotification &&
             routeState.page !== 'orders' &&
             !orderModalCustomer && (
@@ -707,6 +844,84 @@ function MidoOpticsApp() {
                 </div>
               </div>
             )}
+
+          {pendingFeedbackDispatch && (
+            <div
+              role="region"
+              aria-label="إرسال رسالة تقييم الخدمة والنظارة للعميل"
+              className="mb-4 rounded-2xl border border-[#c9a24b] bg-[#fbf6ea] dark:bg-[#1a2936] p-4 space-y-3 shadow-sm"
+            >
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <p className="text-xs sm:text-sm font-extrabold text-[#8f6c1e] dark:text-[#e8cf8b] flex items-center gap-1.5 flex-wrap">
+                    <Star className="w-4 h-4 fill-[#c9a24b] text-[#c9a24b]" />
+                    <span>
+                      رسالة تقييم الخدمة والنظارة جاهزة للعميل: {pendingFeedbackDispatch.customer.name}
+                    </span>
+                    {pendingFeedbackDispatch.customer.phone && (
+                      <span
+                        dir="ltr"
+                        className="font-mono-num text-xs bg-white/80 dark:bg-slate-900/60 px-2 py-0.5 rounded-lg border border-[#e3cc92] dark:border-[#6e5621]"
+                      >
+                        {pendingFeedbackDispatch.customer.phone}
+                      </span>
+                    )}
+                  </p>
+                  <p className="text-xs text-slate-700 dark:text-slate-200 mt-1 whitespace-pre-line leading-relaxed">
+                    {pendingFeedbackDispatch.message}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPendingFeedbackDispatch(null)}
+                  aria-label="إغلاق إشعار التقييم"
+                  className="text-xs font-semibold text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 px-2 py-1 cursor-pointer"
+                >
+                  إغلاق ✕
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <a
+                  href={pendingFeedbackDispatch.waUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="min-h-[42px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 transition-colors"
+                >
+                  <MessageCircle className="w-4 h-4" />
+                  <span>إرسال تقييم واتساب للعميل</span>
+                </a>
+                {pendingFeedbackDispatch.smsUrl && (
+                  <a
+                    href={pendingFeedbackDispatch.smsUrl}
+                    className="min-h-[42px] px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 transition-colors"
+                  >
+                    <MessageSquare className="w-4 h-4" />
+                    <span>إرسال SMS</span>
+                  </a>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard
+                      ?.writeText(pendingFeedbackDispatch.message)
+                      .catch(() => {});
+                    showToast('تم نسخ رسالة التقييم والرابط');
+                  }}
+                  className="min-h-[42px] px-3.5 py-2 rounded-xl bg-white dark:bg-[#15232f] border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Copy className="w-4 h-4" />
+                  <span>نسخ الرسالة</span>
+                </button>
+                <a
+                  href={`#track-${pendingFeedbackDispatch.customer.tok}`}
+                  className="min-h-[42px] px-3.5 py-2 rounded-xl bg-white dark:bg-[#15232f] border border-slate-200 dark:border-slate-700 text-[#8f6c1e] dark:text-[#e8cf8b] text-xs font-semibold inline-flex items-center gap-1.5"
+                >
+                  <ExternalLink className="w-4 h-4" />
+                  <span>معاينة رابط التقييم</span>
+                </a>
+              </div>
+            </div>
+          )}
 
           {pendingRepairDispatch?.isReadyNotification &&
             routeState.page !== 'repair-orders' && (
@@ -860,30 +1075,8 @@ function MidoOpticsApp() {
               settings={store.settings}
               isCloudSignedIn={Boolean(store.user && store.user.emailVerified)}
               pendingDispatch={pendingDispatch}
-              notificationPermission={pickupNotifications.permission}
-              notificationsEnabled={pickupNotifications.enabled}
-              dueTodayCount={pickupNotifications.summary.today.length}
-              overdueCount={pickupNotifications.summary.overdue.length}
-              lensBridge={lensBridge}
-              onEnableNotifications={async () => {
-                const res = await pickupNotifications.enableAndNotify();
-                if (res.reason === 'denied') {
-                  showToast('المتصفح حظر الإشعارات، اسمح بها من إعدادات الموقع');
-                } else if (res.reason === 'granted') {
-                  showToast('تم تفعيل تنبيهات مواعيد التسليم بنجاح');
-                }
-              }}
-              onToggleNotifications={pickupNotifications.toggleEnabled}
-              onSendReminderNow={async () => {
-                const ok = await pickupNotifications.sendReminderNow();
-                showToast(
-                  ok
-                    ? 'تم إرسال تنبيه مواعيد التسليم عبر المتصفح'
-                    : 'تأكد من السماح بالإشعارات في المتصفح'
-                );
-              }}
+              lensInventory={lensBridge.inventory}
               onClearDispatch={() => setPendingDispatch(null)}
-              onUpdateSettings={store.updateSettings}
               onAdvanceStage={handleAdvanceStage}
               onMarkDelivered={handleMarkDelivered}
               onOpenOrderModal={(c) => setOrderModalCustomerId(c.id)}
@@ -891,7 +1084,31 @@ function MidoOpticsApp() {
                 setInvoiceRepairId(null);
                 setInvoiceCustomerId(c.id);
               }}
+              pendingAdjustmentCount={feedbackSummary.pendingAdjustmentCount}
+              onOpenReviews={() => navigate('reviews')}
               onToast={showToast}
+            />
+          )}
+
+          {routeState.page === 'reviews' && (
+            <ReviewsPage
+              feedbacks={store.orderFeedbacks}
+              customers={store.customers}
+              shopName={store.settings.shopName}
+              lastSeenAtMs={visitReviewCutoffMs}
+              onResolveAdjustment={(tok) => {
+                void store.resolveOrderFeedbackAdjustment(tok).then((res) => {
+                  if (res) {
+                    showToast(`تم تسجيل إتمام الضبط لطلب ${res.customerName}`);
+                  }
+                });
+              }}
+              onMarkAllRead={() => {
+                markReviewsAsRead(true);
+                showToast('تم تحديد جميع التقييمات كمقروءة');
+              }}
+              onOpenCustomerOrder={(c) => setOrderModalCustomerId(c.id)}
+              onOpenArchive={() => navigate('archive')}
             />
           )}
 
@@ -935,12 +1152,22 @@ function MidoOpticsApp() {
           {routeState.page === 'archive' && (
             <ArchivePage
               customers={store.customers}
+              settings={store.settings}
+              orderFeedbacks={store.orderFeedbacks}
+              onResolveAdjustment={(tok) => {
+                void store.resolveOrderFeedbackAdjustment(tok).then((res) => {
+                  if (res) {
+                    showToast(`تم تسجيل إتمام الضبط لطلب ${res.customerName}`);
+                  }
+                });
+              }}
               onRestoreOrder={handleRestoreOrder}
               onOpenOrderModal={(c) => setOrderModalCustomerId(c.id)}
               onOpenInvoice={(c) => {
                 setInvoiceRepairId(null);
                 setInvoiceCustomerId(c.id);
               }}
+              onToast={showToast}
             />
           )}
 
@@ -956,6 +1183,14 @@ function MidoOpticsApp() {
 
           {routeState.page === 'stats' && (
             <StatsDashboardPage customers={store.customers} repairs={store.repairs} />
+          )}
+
+          {routeState.page === 'settings' && (
+            <SettingsPage
+              settings={store.settings}
+              onUpdateSettings={store.updateSettings}
+              onToast={showToast}
+            />
           )}
 
           {routeState.page === 'sync-status' && (
@@ -976,41 +1211,6 @@ function MidoOpticsApp() {
               onClearErrorLogs={store.clearSyncErrorLogs}
               onRemovePendingOp={store.removePendingSyncOp}
               onSignIn={handleSignIn}
-              onToast={showToast}
-            />
-          )}
-
-          {routeState.page === 'web-orders' && (
-            <WebOrdersPage
-              orders={store.webOrders}
-              customers={store.customers}
-              settings={store.settings}
-              storefrontUser={store.storefrontUser}
-              storefrontSyncStatus={store.storefrontSyncStatus}
-              onSignInStorefront={handleSignInStorefront}
-              onSignOutStorefront={handleSignOutStorefront}
-              onPullNow={store.pullOrdersFromStorefrontNow}
-              onUpdateStatus={store.updateWebOrderStatus}
-              onTransferToWhatsApp={handleTransferWebOrderToWhatsApp}
-              onDeleteOrder={store.deleteWebOrder}
-              onUpdateSettings={store.updateSettings}
-              onToast={showToast}
-            />
-          )}
-
-          {routeState.page === 'web-control' && (
-            <WebControlPanelPage
-              products={store.webProducts}
-              settings={store.settings}
-              storefrontUser={store.storefrontUser}
-              storefrontSyncStatus={store.storefrontSyncStatus}
-              onSignInStorefront={handleSignInStorefront}
-              onSignOutStorefront={handleSignOutStorefront}
-              onSyncAllToStorefront={store.syncAllProductsToStorefront}
-              onSaveProduct={store.saveWebProduct}
-              onToggleAvailability={store.toggleWebProductAvailability}
-              onDeleteProduct={store.deleteWebProduct}
-              onUpdateSettings={store.updateSettings}
               onToast={showToast}
             />
           )}

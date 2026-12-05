@@ -1,11 +1,16 @@
 import {
+  AdjustmentStatus,
   CustomerRecord,
+  DEFAULT_BIRTHDAY_WA_TEMPLATE,
+  DEFAULT_FEEDBACK_WA_TEMPLATE,
+  DEFAULT_READY_WA_TEMPLATE,
   DEFAULT_WA_TEMPLATE,
   EyeLensAvailability,
   EyeTuple,
   LensInventorySnapshot,
   LensSheet,
   ORDER_STAGES,
+  OrderFeedbackRecord,
   PickupReminderSummary,
   PriceItem,
   PriceItemCategory,
@@ -143,6 +148,7 @@ export function renderWhatsAppMessage(params: {
 }
 
 export function renderReadyPickupMessage(params: {
+  template?: string;
   customer: Pick<CustomerRecord, 'name' | 'frame' | 'lens' | 'total' | 'paid'>;
   trackingUrl: string;
   shopName?: string;
@@ -157,7 +163,16 @@ export function renderReadyPickupMessage(params: {
       : params.customer.total > 0
       ? '\nالمبلغ مسدد بالكامل (خالص).'
       : '';
-  return `أهلاً ${params.customer.name || 'عميلنا العزيز'}، يسعدنا إبلاغك بأن نظارتك في ${shop} أصبحت جاهزة للاستلام الآن!${detailsLine}\nمن فضلك توجّه إلى الفرع لاستلام نظارتك.${paymentLine}\nرابط المتابعة:\n${params.trackingUrl}`;
+  const tpl = (params.template || '').trim() || DEFAULT_READY_WA_TEMPLATE;
+  return tpl
+    .replaceAll('{name}', params.customer.name || 'عميلنا العزيز')
+    .replaceAll('{shop}', shop)
+    .replaceAll('{details}', detailsLine)
+    .replaceAll('{payment}', paymentLine)
+    .replaceAll('{frame}', params.customer.frame || 'الشمبر المختار')
+    .replaceAll('{lens}', params.customer.lens || 'العدسات المختارة')
+    .replaceAll('{rest}', String(remaining))
+    .replaceAll('{link}', params.trackingUrl);
 }
 
 export function buildSmsUrl(phone: string, message: string): string {
@@ -173,6 +188,7 @@ export function buildStageWhatsAppDispatch(params: {
   >;
   trackingUrl: string;
   template?: string;
+  readyTemplate?: string;
   shopName?: string;
   forceReadyMessage?: boolean;
 }): {
@@ -186,6 +202,7 @@ export function buildStageWhatsAppDispatch(params: {
   );
   const message = isReadyNotification
     ? renderReadyPickupMessage({
+        template: params.readyTemplate,
         customer: params.customer,
         trackingUrl: params.trackingUrl,
         shopName: params.shopName,
@@ -213,6 +230,7 @@ export function buildWhatsAppUrl(params: {
   customer: Pick<CustomerRecord, 'name' | 'phone' | 'frame' | 'lens' | 'total' | 'paid' | 'status'>;
   trackingUrl: string;
   template?: string;
+  readyTemplate?: string;
   shopName?: string;
   preferReadyMessage?: boolean;
 }): string {
@@ -221,6 +239,7 @@ export function buildWhatsAppUrl(params: {
       customer: params.customer,
       trackingUrl: params.trackingUrl,
       template: params.template,
+      readyTemplate: params.readyTemplate,
       shopName: params.shopName,
       forceReadyMessage: true,
     }).waUrl;
@@ -232,6 +251,147 @@ export function buildWhatsAppUrl(params: {
     return `https://wa.me/?text=${encoded}`;
   }
   return `https://wa.me/${phone}?text=${encoded}`;
+}
+
+export function renderFeedbackWhatsAppMessage(params: {
+  template?: string;
+  customer: Pick<CustomerRecord, 'name' | 'frame' | 'lens'>;
+  trackingUrl: string;
+  shopName?: string;
+}): string {
+  const {
+    template = DEFAULT_FEEDBACK_WA_TEMPLATE,
+    customer,
+    trackingUrl,
+    shopName = 'Mido Optics',
+  } = params;
+  const tpl = (template || '').trim() || DEFAULT_FEEDBACK_WA_TEMPLATE;
+  return tpl
+    .replaceAll('{name}', customer.name || 'عميلنا العزيز')
+    .replaceAll('{shop}', shopName || 'Mido Optics')
+    .replaceAll('{frame}', customer.frame || 'الشمبر المختار')
+    .replaceAll('{lens}', customer.lens || 'العدسات المختارة')
+    .replaceAll('{link}', trackingUrl);
+}
+
+export function buildFeedbackWhatsAppDispatch(params: {
+  customer: Pick<CustomerRecord, 'name' | 'phone' | 'frame' | 'lens'>;
+  trackingUrl: string;
+  template?: string;
+  shopName?: string;
+}): {
+  message: string;
+  waUrl: string;
+  smsUrl: string;
+} {
+  const message = renderFeedbackWhatsAppMessage({
+    template: params.template,
+    customer: params.customer,
+    trackingUrl: params.trackingUrl,
+    shopName: params.shopName,
+  });
+  const phone = formatEgyptianWhatsAppPhone(params.customer.phone);
+  const encoded = encodeURIComponent(message);
+  const waUrl = phone ? `https://wa.me/${phone}?text=${encoded}` : `https://wa.me/?text=${encoded}`;
+  const smsUrl = buildSmsUrl(params.customer.phone, message);
+  return {
+    message,
+    waUrl,
+    smsUrl,
+  };
+}
+
+export function sanitizeBirthday(rawDate: unknown): string {
+  const cleaned = String(rawDate ?? '').trim();
+  if (!cleaned) return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(cleaned)) {
+    const [y, m, d] = cleaned.split('-').map(Number);
+    const dt = new Date(y, m - 1, d);
+    if (
+      dt.getFullYear() === y &&
+      dt.getMonth() === m - 1 &&
+      dt.getDate() === d
+    ) {
+      return cleaned;
+    }
+  }
+  return '';
+}
+
+export function isBirthdayToday(
+  birthday: string | undefined,
+  now = new Date()
+): boolean {
+  const clean = sanitizeBirthday(birthday);
+  if (!clean) return false;
+  const [, month, day] = clean.split('-').map(Number);
+  const todayMonth = now.getMonth() + 1;
+  const todayDay = now.getDate();
+  if (month === todayMonth && day === todayDay) {
+    return true;
+  }
+  const year = now.getFullYear();
+  const isLeap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+  return month === 2 && day === 29 && !isLeap && todayMonth === 2 && todayDay === 28;
+}
+
+export function formatArabicBirthday(birthday: string | undefined): string {
+  const clean = sanitizeBirthday(birthday);
+  if (!clean) return '';
+  const [y, m, d] = clean.split('-').map(Number);
+  const dt = new Date(y, m - 1, d);
+  return dt.toLocaleDateString('ar-EG', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  });
+}
+
+export function collectTodaysBirthdays(
+  customers: CustomerRecord[],
+  now = new Date()
+): CustomerRecord[] {
+  return customers.filter((c) => isBirthdayToday(c.birthday, now));
+}
+
+export function renderBirthdayWhatsAppMessage(params: {
+  template?: string;
+  customer: Pick<CustomerRecord, 'name'>;
+  shopName?: string;
+}): string {
+  const {
+    template = DEFAULT_BIRTHDAY_WA_TEMPLATE,
+    customer,
+    shopName = 'Mido Optics',
+  } = params;
+  return (template || DEFAULT_BIRTHDAY_WA_TEMPLATE)
+    .replaceAll('{name}', customer.name || 'عميلنا العزيز')
+    .replaceAll('{shop}', shopName || 'Mido Optics');
+}
+
+export function buildBirthdayWhatsAppDispatch(params: {
+  customer: Pick<CustomerRecord, 'name' | 'phone'>;
+  template?: string;
+  shopName?: string;
+}): {
+  message: string;
+  waUrl: string;
+  smsUrl: string;
+} {
+  const message = renderBirthdayWhatsAppMessage({
+    template: params.template,
+    customer: params.customer,
+    shopName: params.shopName,
+  });
+  const phone = formatEgyptianWhatsAppPhone(params.customer.phone);
+  const encoded = encodeURIComponent(message);
+  const waUrl = phone ? `https://wa.me/${phone}?text=${encoded}` : `https://wa.me/?text=${encoded}`;
+  const smsUrl = buildSmsUrl(params.customer.phone, message);
+  return {
+    message,
+    waUrl,
+    smsUrl,
+  };
 }
 
 export function sanitizeId(rawId: unknown, fallbackPrefix = 'c'): string {
@@ -387,6 +547,7 @@ export function normalizeCustomerRecord(raw: unknown): CustomerRecord | null {
     l: sanitizeEyeTuple(obj.l),
     add: sanitizeAddPower(obj.add),
     ipd: sanitizeIpd(obj.ipd),
+    birthday: sanitizeBirthday(obj.birthday),
     usageType: normalizeUsageType(obj.usageType),
     status: statusNum,
     hist,
@@ -2199,6 +2360,7 @@ export function mapWebOrderToCustomerInput(order: WebOrder): {
   l: [string, string, string];
   add: string;
   ipd: string;
+  birthday: string;
   usageType: UsageType;
   pickupDate: string;
 } {
@@ -2247,6 +2409,7 @@ export function mapWebOrderToCustomerInput(order: WebOrder): {
     l,
     add,
     ipd,
+    birthday: '',
     usageType: add ? 'reading' : '',
     pickupDate: '',
   };
@@ -2338,6 +2501,184 @@ export function classifyFirestoreSyncError(error: unknown, emailVerified?: boole
     diagnosis,
   };
 }
+
+export function sanitizeFeedbackRating(raw: unknown, fallback = 5): number {
+  const num = Math.round(Number(raw));
+  if (!Number.isFinite(num) || num < 1) return Math.max(1, Math.min(5, fallback));
+  return Math.min(5, Math.max(1, num));
+}
+
+export function normalizeAdjustmentStatus(
+  raw: unknown,
+  needsAdjustment: boolean
+): AdjustmentStatus {
+  if (!needsAdjustment) return 'none';
+  if (raw === 'resolved') return 'resolved';
+  return 'pending';
+}
+
+export function normalizeOrderFeedbackRecord(raw: unknown): OrderFeedbackRecord | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const rawTok = String(obj.tok ?? '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '');
+  if (rawTok.length < 8) return null;
+  const tok = rawTok.slice(0, 32);
+  const customerId = String(obj.customerId ?? '').trim().slice(0, 64);
+
+  const needsAdjustment = Boolean(obj.needsAdjustment);
+  const adjustmentDetails = needsAdjustment
+    ? String(obj.adjustmentDetails ?? '').trim().slice(0, 500)
+    : '';
+  const comment = String(obj.comment ?? '').trim().slice(0, 500);
+  const submittedAtMs =
+    typeof obj.submittedAtMs === 'number' && Number.isFinite(obj.submittedAtMs) && obj.submittedAtMs > 0
+      ? Math.trunc(obj.submittedAtMs)
+      : Date.now();
+  const updatedAtMs =
+    typeof obj.updatedAtMs === 'number' && Number.isFinite(obj.updatedAtMs) && obj.updatedAtMs > 0
+      ? Math.trunc(obj.updatedAtMs)
+      : submittedAtMs;
+
+  return {
+    tok,
+    ownerId: obj.ownerId ? String(obj.ownerId).slice(0, 128) : undefined,
+    customerId: customerId || tok,
+    customerName: String(obj.customerName ?? '').trim().slice(0, 120) || 'عميل',
+    serviceRating: sanitizeFeedbackRating(obj.serviceRating),
+    glassesRating: sanitizeFeedbackRating(obj.glassesRating),
+    needsAdjustment,
+    adjustmentDetails,
+    comment,
+    adjustmentStatus: normalizeAdjustmentStatus(obj.adjustmentStatus, needsAdjustment),
+    submittedAtMs,
+    updatedAtMs,
+  };
+}
+
+export interface OrderFeedbackSummary {
+  totalCount: number;
+  avgServiceRating: number;
+  avgGlassesRating: number;
+  pendingAdjustmentCount: number;
+  resolvedAdjustmentCount: number;
+}
+
+export function summarizeOrderFeedbacks(
+  feedbacks: OrderFeedbackRecord[]
+): OrderFeedbackSummary {
+  if (feedbacks.length === 0) {
+    return {
+      totalCount: 0,
+      avgServiceRating: 0,
+      avgGlassesRating: 0,
+      pendingAdjustmentCount: 0,
+      resolvedAdjustmentCount: 0,
+    };
+  }
+  let serviceSum = 0;
+  let glassesSum = 0;
+  let pendingAdjustmentCount = 0;
+  let resolvedAdjustmentCount = 0;
+
+  for (const fb of feedbacks) {
+    serviceSum += sanitizeFeedbackRating(fb.serviceRating);
+    glassesSum += sanitizeFeedbackRating(fb.glassesRating);
+    if (fb.needsAdjustment) {
+      if (fb.adjustmentStatus === 'resolved') {
+        resolvedAdjustmentCount += 1;
+      } else {
+        pendingAdjustmentCount += 1;
+      }
+    }
+  }
+
+  return {
+    totalCount: feedbacks.length,
+    avgServiceRating: Math.round((serviceSum / feedbacks.length) * 10) / 10,
+    avgGlassesRating: Math.round((glassesSum / feedbacks.length) * 10) / 10,
+    pendingAdjustmentCount,
+    resolvedAdjustmentCount,
+  };
+}
+
+export type ReviewFilterMode =
+  | 'all'
+  | 'unread'
+  | 'needs_adjustment'
+  | 'with_message'
+  | 'top_rated';
+
+export function countUnreadOrPendingFeedbacks(
+  feedbacks: OrderFeedbackRecord[],
+  lastSeenAtMs = 0
+): number {
+  const cutoff = Number.isFinite(lastSeenAtMs) && lastSeenAtMs > 0 ? lastSeenAtMs : 0;
+  let count = 0;
+  for (const fb of feedbacks) {
+    const isUnread = fb.submittedAtMs > cutoff;
+    const isPendingAdj = fb.needsAdjustment && fb.adjustmentStatus === 'pending';
+    if (isUnread || isPendingAdj) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+export function filterOrderFeedbacks(
+  feedbacks: OrderFeedbackRecord[],
+  filter: ReviewFilterMode = 'all',
+  search = '',
+  lastSeenAtMs = 0
+): OrderFeedbackRecord[] {
+  const cutoff = Number.isFinite(lastSeenAtMs) && lastSeenAtMs > 0 ? lastSeenAtMs : 0;
+  const q = search.trim().toLowerCase();
+
+  return feedbacks
+    .filter((fb) => {
+      if (filter === 'unread') {
+        const isUnread = fb.submittedAtMs > cutoff;
+        const isPendingAdj = fb.needsAdjustment && fb.adjustmentStatus === 'pending';
+        if (!isUnread && !isPendingAdj) return false;
+      } else if (filter === 'needs_adjustment') {
+        if (!fb.needsAdjustment || fb.adjustmentStatus !== 'pending') return false;
+      } else if (filter === 'with_message') {
+        if (!fb.comment.trim() && !fb.adjustmentDetails.trim()) return false;
+      } else if (filter === 'top_rated') {
+        if (fb.glassesRating < 4 || fb.serviceRating < 4) return false;
+      }
+
+      if (!q) return true;
+      return (
+        fb.customerName.toLowerCase().includes(q) ||
+        fb.comment.toLowerCase().includes(q) ||
+        fb.adjustmentDetails.toLowerCase().includes(q) ||
+        fb.tok.toLowerCase().includes(q)
+      );
+    })
+    .slice()
+    .sort((a, b) => b.submittedAtMs - a.submittedAtMs);
+}
+
+export function buildReviewReplyWhatsAppUrl(params: {
+  customerName: string;
+  phone?: string;
+  needsAdjustment?: boolean;
+  shopName?: string;
+}): string {
+  const name = (params.customerName || 'عميلنا العزيز').trim();
+  const shop = (params.shopName || 'Mido Optics').trim();
+  const message = params.needsAdjustment
+    ? `أهلاً ${name}، شكراً لتقييمك وملاحظتك في ${shop}. تواصلنا معك لتنسيق الضبط المطلوب في أسرع وقت وبكل سرور.`
+    : `أهلاً ${name}، شكراً جزيلاً لتقييمك الرائع وثقتك في ${shop}! يسعدنا دائماً خدمتك.`;
+  const waPhone = formatEgyptianWhatsAppPhone(params.phone || '');
+  return waPhone
+    ? `https://wa.me/${waPhone}?text=${encodeURIComponent(message)}`
+    : `https://wa.me/?text=${encodeURIComponent(message)}`;
+}
+
+
 
 
 

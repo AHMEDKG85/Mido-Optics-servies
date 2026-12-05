@@ -33,8 +33,13 @@ import {
 } from '../lib/storefrontFirebase';
 import {
   CustomerRecord,
+  DEFAULT_BIRTHDAY_WA_TEMPLATE,
+  DEFAULT_FEEDBACK_WA_TEMPLATE,
+  DEFAULT_READY_WA_TEMPLATE,
   DEFAULT_WA_TEMPLATE,
   FirestoreConnectionCheck,
+  OrderFeedbackInput,
+  OrderFeedbackRecord,
   PendingPriceSyncOp,
   PendingRepairSyncOp,
   PendingSyncOp,
@@ -71,6 +76,7 @@ import {
   mapWebProductToStorefrontLens,
   mapWebProductToStorefrontProduct,
   normalizeCustomerRecord,
+  normalizeOrderFeedbackRecord,
   normalizePriceCategory,
   normalizePriceItem,
   normalizeRepairRecord,
@@ -82,7 +88,9 @@ import {
   SAMPLE_CUSTOMERS,
   SAMPLE_REPAIRS,
   sanitizeAddPower,
+  sanitizeBirthday,
   sanitizeEyeTuple,
+  sanitizeFeedbackRating,
   sanitizeFramePhoto,
   sanitizeId,
   sanitizeIpd,
@@ -105,6 +113,7 @@ const STORAGE_WEB_PRODUCTS_KEY = 'mido_web_products_v1';
 const STORAGE_PENDING_WEB_PRODUCTS_KEY = 'mido_pending_web_product_ops_v1';
 const STORAGE_WEB_ORDERS_KEY = 'mido_web_orders_v1';
 const STORAGE_PENDING_WEB_ORDERS_KEY = 'mido_pending_web_order_ops_v1';
+const STORAGE_ORDER_FEEDBACKS_KEY = 'mido_order_feedbacks_v1';
 const STORAGE_SETTINGS_KEY = 'mido_settings_v1';
 const STORAGE_SYNC_ERROR_LOGS_KEY = 'mido_sync_error_logs_v1';
 const STORAGE_LAST_SYNC_AT_KEY = 'mido_last_sync_at_v1';
@@ -155,6 +164,9 @@ const DEFAULT_SETTINGS: ShopSettings = {
   shopName: 'Mido Optics',
   autoWhatsApp: true,
   waTemplate: DEFAULT_WA_TEMPLATE,
+  readyWaTemplate: DEFAULT_READY_WA_TEMPLATE,
+  feedbackWaTemplate: DEFAULT_FEEDBACK_WA_TEMPLATE,
+  birthdayWaTemplate: DEFAULT_BIRTHDAY_WA_TEMPLATE,
   publicBaseUrl: '',
   websiteUrl: DEFAULT_STOREFRONT_WEBSITE_URL,
   autoTransferWebOrdersToWhatsApp: true,
@@ -214,6 +226,15 @@ function readLocalSettings(): ShopSettings {
       shopName: String(parsed.shopName || 'Mido Optics').slice(0, 80),
       autoWhatsApp: typeof parsed.autoWhatsApp === 'boolean' ? parsed.autoWhatsApp : true,
       waTemplate: String(parsed.waTemplate || DEFAULT_WA_TEMPLATE).slice(0, 600),
+      readyWaTemplate: String(
+        parsed.readyWaTemplate || DEFAULT_READY_WA_TEMPLATE
+      ).slice(0, 600),
+      feedbackWaTemplate: String(
+        parsed.feedbackWaTemplate || DEFAULT_FEEDBACK_WA_TEMPLATE
+      ).slice(0, 600),
+      birthdayWaTemplate: String(
+        parsed.birthdayWaTemplate || DEFAULT_BIRTHDAY_WA_TEMPLATE
+      ).slice(0, 600),
       publicBaseUrl: String(parsed.publicBaseUrl || '').trim().slice(0, 200),
       websiteUrl: savedUrl || DEFAULT_STOREFRONT_WEBSITE_URL,
       autoTransferWebOrdersToWhatsApp:
@@ -223,6 +244,29 @@ function readLocalSettings(): ShopSettings {
     };
   } catch {
     return DEFAULT_SETTINGS;
+  }
+}
+
+function readLocalOrderFeedbacks(): OrderFeedbackRecord[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_ORDER_FEEDBACKS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .map(normalizeOrderFeedbackRecord)
+      .filter((x): x is OrderFeedbackRecord => x !== null)
+      .sort((a, b) => b.submittedAtMs - a.submittedAtMs);
+  } catch {
+    return [];
+  }
+}
+
+function writeLocalOrderFeedbacks(list: OrderFeedbackRecord[]): void {
+  try {
+    localStorage.setItem(STORAGE_ORDER_FEEDBACKS_KEY, JSON.stringify(list));
+  } catch {
+    // Ignore storage quota errors gracefully
   }
 }
 
@@ -417,6 +461,7 @@ export interface CustomerInput {
   l: [string, string, string];
   add?: string;
   ipd?: string;
+  birthday?: string;
   usageType?: UsageType;
   pickupDate: string;
 }
@@ -475,6 +520,9 @@ export function useOpticsStore() {
   const [webOrders, setWebOrders] = useState<WebOrder[]>(() => readLocalWebOrders());
   const [pendingWebOrderOps, setPendingWebOrderOps] = useState<PendingWebOrderSyncOp[]>(() =>
     readPendingWebOrderOps()
+  );
+  const [orderFeedbacks, setOrderFeedbacks] = useState<OrderFeedbackRecord[]>(() =>
+    readLocalOrderFeedbacks()
   );
   const [settings, setSettings] = useState<ShopSettings>(() => readLocalSettings());
   const [firestorePendingWrites, setFirestorePendingWrites] = useState(false);
@@ -596,6 +644,10 @@ export function useOpticsStore() {
   }, [pendingWebOrderOps]);
 
   useEffect(() => {
+    writeLocalOrderFeedbacks(orderFeedbacks);
+  }, [orderFeedbacks]);
+
+  useEffect(() => {
     writeLocalSettings(settings);
   }, [settings]);
 
@@ -647,6 +699,7 @@ export function useOpticsStore() {
       const safeL = sanitizeEyeTuple(record.l);
       const safeAdd = sanitizeAddPower(record.add);
       const safeIpd = sanitizeIpd(record.ipd);
+      const safeBirthday = sanitizeBirthday(record.birthday);
       const safeUsageType = normalizeUsageType(record.usageType);
       const safeStatus = Math.max(0, Math.min(4, Math.trunc(record.status || 0)));
       const rawHist = Array.isArray(record.hist) ? record.hist.slice(0, 5) : [Date.now()];
@@ -683,6 +736,7 @@ export function useOpticsStore() {
           l: safeL,
           add: safeAdd,
           ipd: safeIpd,
+          birthday: safeBirthday,
           usageType: safeUsageType,
           status: safeStatus,
           hist: safeHist,
@@ -708,6 +762,7 @@ export function useOpticsStore() {
           l: safeL,
           add: safeAdd,
           ipd: safeIpd,
+          birthday: safeBirthday,
           usageType: safeUsageType,
           status: safeStatus,
           hist: safeHist,
@@ -1416,6 +1471,15 @@ export function useOpticsStore() {
             shopName: String(d.shopName || 'Mido Optics').slice(0, 80),
             autoWhatsApp: typeof d.autoWhatsApp === 'boolean' ? d.autoWhatsApp : true,
             waTemplate: String(d.waTemplate || DEFAULT_WA_TEMPLATE).slice(0, 600),
+            readyWaTemplate: String(
+              d.readyWaTemplate || DEFAULT_READY_WA_TEMPLATE
+            ).slice(0, 600),
+            feedbackWaTemplate: String(
+              d.feedbackWaTemplate || DEFAULT_FEEDBACK_WA_TEMPLATE
+            ).slice(0, 600),
+            birthdayWaTemplate: String(
+              d.birthdayWaTemplate || DEFAULT_BIRTHDAY_WA_TEMPLATE
+            ).slice(0, 600),
             publicBaseUrl: String(d.publicBaseUrl || '').trim().slice(0, 200),
             websiteUrl: savedUrl || DEFAULT_STOREFRONT_WEBSITE_URL,
             autoTransferWebOrdersToWhatsApp:
@@ -1786,6 +1850,44 @@ export function useOpticsStore() {
       }
     );
 
+    const feedbacksQuery = query(
+      collection(db, 'orderFeedback'),
+      where('ownerId', '==', user.uid)
+    );
+    const unsubFeedbacks = onSnapshot(
+      feedbacksQuery,
+      { includeMetadataChanges: true },
+      (snapshot) => {
+        const serverFeedbacks: OrderFeedbackRecord[] = [];
+        for (const docSnap of snapshot.docs) {
+          const normalized = normalizeOrderFeedbackRecord(docSnap.data());
+          if (normalized) {
+            serverFeedbacks.push(normalized);
+          }
+        }
+        setOrderFeedbacks((prev) => {
+          const merged = new Map<string, OrderFeedbackRecord>();
+          for (const localItem of prev) {
+            merged.set(localItem.tok, localItem);
+          }
+          for (const srv of serverFeedbacks) {
+            merged.set(srv.tok, srv);
+          }
+          return Array.from(merged.values()).sort(
+            (a, b) => b.submittedAtMs - a.submittedAtMs
+          );
+        });
+      },
+      (err) => {
+        appendSyncErrorLog({
+          source: 'listener',
+          operationType: OperationType.LIST,
+          path: 'orderFeedback',
+          error: err,
+        });
+      }
+    );
+
     return () => {
       unsubCustomers();
       unsubSettings();
@@ -1793,6 +1895,7 @@ export function useOpticsStore() {
       unsubRepairs();
       unsubWebProducts();
       unsubWebOrders();
+      unsubFeedbacks();
     };
   }, [authReady, user, appendSyncErrorLog, markSyncSuccess]);
 
@@ -1848,6 +1951,7 @@ export function useOpticsStore() {
             l: sanitizeEyeTuple(input.l),
             add: sanitizeAddPower(input.add),
             ipd: sanitizeIpd(input.ipd),
+            birthday: sanitizeBirthday(input.birthday),
             usageType: normalizeUsageType(input.usageType),
             pickupDate: sanitizePickupDate(input.pickupDate),
           }
@@ -1868,6 +1972,7 @@ export function useOpticsStore() {
             l: sanitizeEyeTuple(input.l),
             add: sanitizeAddPower(input.add),
             ipd: sanitizeIpd(input.ipd),
+            birthday: sanitizeBirthday(input.birthday),
             usageType: normalizeUsageType(input.usageType),
             status: 0,
             hist: [Date.now()],
@@ -1993,6 +2098,21 @@ export function useOpticsStore() {
         ...patch,
         shopName: String(patch.shopName ?? settings.shopName).slice(0, 80) || 'Mido Optics',
         waTemplate: String(patch.waTemplate ?? settings.waTemplate).slice(0, 600),
+        readyWaTemplate: String(
+          patch.readyWaTemplate ??
+            settings.readyWaTemplate ??
+            DEFAULT_READY_WA_TEMPLATE
+        ).slice(0, 600),
+        feedbackWaTemplate: String(
+          patch.feedbackWaTemplate ??
+            settings.feedbackWaTemplate ??
+            DEFAULT_FEEDBACK_WA_TEMPLATE
+        ).slice(0, 600),
+        birthdayWaTemplate: String(
+          patch.birthdayWaTemplate ??
+            settings.birthdayWaTemplate ??
+            DEFAULT_BIRTHDAY_WA_TEMPLATE
+        ).slice(0, 600),
         publicBaseUrl: String(patch.publicBaseUrl ?? settings.publicBaseUrl).trim().slice(0, 200),
         websiteUrl: sanitizeWebsiteUrl(patch.websiteUrl ?? settings.websiteUrl),
         autoTransferWebOrdersToWhatsApp:
@@ -2011,6 +2131,9 @@ export function useOpticsStore() {
             shopName: next.shopName,
             autoWhatsApp: next.autoWhatsApp,
             waTemplate: next.waTemplate,
+            readyWaTemplate: next.readyWaTemplate || DEFAULT_READY_WA_TEMPLATE,
+            feedbackWaTemplate: next.feedbackWaTemplate || DEFAULT_FEEDBACK_WA_TEMPLATE,
+            birthdayWaTemplate: next.birthdayWaTemplate || DEFAULT_BIRTHDAY_WA_TEMPLATE,
             publicBaseUrl: next.publicBaseUrl,
             websiteUrl: next.websiteUrl || '',
             autoTransferWebOrdersToWhatsApp: Boolean(next.autoTransferWebOrdersToWhatsApp),
@@ -3106,6 +3229,105 @@ export function useOpticsStore() {
     return 'synced';
   }, [syncError, isOnline, user, firestorePendingWrites, totalPendingCount]);
 
+  const submitCustomerFeedback = useCallback(
+    async (
+      tok: string,
+      input: OrderFeedbackInput,
+      meta?: { ownerId?: string; customerId?: string; customerName?: string }
+    ): Promise<OrderFeedbackRecord | null> => {
+      const cleanTok = sanitizeToken(tok);
+      if (!cleanTok || cleanTok.length < 8) return null;
+
+      const localCustomer = customers.find((c) => c.tok === cleanTok);
+      const nowMs = Date.now();
+      const needsAdjustment = Boolean(input.needsAdjustment);
+      const record: OrderFeedbackRecord = {
+        tok: cleanTok,
+        ownerId: meta?.ownerId || localCustomer?.ownerId || user?.uid,
+        customerId: meta?.customerId || localCustomer?.id || cleanTok,
+        customerName:
+          String(meta?.customerName || localCustomer?.name || 'عميل').trim().slice(0, 120) ||
+          'عميل',
+        serviceRating: sanitizeFeedbackRating(input.serviceRating),
+        glassesRating: sanitizeFeedbackRating(input.glassesRating),
+        needsAdjustment,
+        adjustmentDetails: needsAdjustment
+          ? String(input.adjustmentDetails || '').trim().slice(0, 500)
+          : '',
+        comment: String(input.comment || '').trim().slice(0, 500),
+        adjustmentStatus: needsAdjustment ? 'pending' : 'none',
+        submittedAtMs: nowMs,
+        updatedAtMs: nowMs,
+      };
+
+      setOrderFeedbacks((prev) => {
+        const next = [record, ...prev.filter((item) => item.tok !== cleanTok)];
+        return next.sort((a, b) => b.submittedAtMs - a.submittedAtMs);
+      });
+
+      if (record.ownerId) {
+        try {
+          await setDoc(doc(db, 'orderFeedback', cleanTok), {
+            tok: record.tok,
+            ownerId: record.ownerId,
+            customerId: sanitizeId(record.customerId),
+            customerName: record.customerName,
+            serviceRating: record.serviceRating,
+            glassesRating: record.glassesRating,
+            needsAdjustment: record.needsAdjustment,
+            adjustmentDetails: record.adjustmentDetails,
+            comment: record.comment,
+            adjustmentStatus: record.adjustmentStatus,
+            submittedAtMs: record.submittedAtMs,
+            updatedAtMs: record.updatedAtMs,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } catch (err) {
+          if (!user) {
+            throw err;
+          }
+          // Keeps local feedback record intact on shop device when track doc isn't synced yet
+        }
+      }
+
+      return record;
+    },
+    [customers, user]
+  );
+
+  const resolveOrderFeedbackAdjustment = useCallback(
+    async (tok: string): Promise<OrderFeedbackRecord | null> => {
+      const cleanTok = sanitizeToken(tok);
+      const target = orderFeedbacks.find((item) => item.tok === cleanTok);
+      if (!target) return null;
+      const nowMs = Date.now();
+      const updated: OrderFeedbackRecord = {
+        ...target,
+        adjustmentStatus: 'resolved',
+        updatedAtMs: nowMs,
+      };
+      setOrderFeedbacks((prev) =>
+        prev.map((item) => (item.tok === cleanTok ? updated : item))
+      );
+
+      if (user && user.emailVerified) {
+        try {
+          await updateDoc(doc(db, 'orderFeedback', cleanTok), {
+            adjustmentStatus: 'resolved',
+            updatedAtMs: nowMs,
+            updatedAt: serverTimestamp(),
+          });
+        } catch {
+          // Local update already applied cleanly
+        }
+      }
+
+      return updated;
+    },
+    [orderFeedbacks, user]
+  );
+
   return {
     user,
     authReady,
@@ -3123,6 +3345,7 @@ export function useOpticsStore() {
     repairs,
     webProducts,
     webOrders,
+    orderFeedbacks,
     storefrontUser,
     storefrontSyncStatus,
     settings,
@@ -3155,6 +3378,8 @@ export function useOpticsStore() {
     deleteWebOrder,
     pullOrdersFromStorefrontNow,
     updateSettings,
+    submitCustomerFeedback,
+    resolveOrderFeedbackAdjustment,
     flushPendingOps,
     manualSync,
     checkCloudConnection,

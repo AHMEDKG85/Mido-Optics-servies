@@ -5,12 +5,12 @@ import {
   BarChart3,
   ChevronDown,
   Glasses,
-  Globe,
   Menu,
   MessageCircle,
   Plus,
   Send,
-  ShoppingBag,
+  Settings,
+  Star,
   Tag,
   Users,
   Wrench,
@@ -23,8 +23,8 @@ interface HeaderProps {
   onNavigate: (page: NavPage) => void;
   onAddCustomer: () => void;
   shopName: string;
-  pendingWebOrdersCount?: number;
   syncIssuesCount?: number;
+  unreadReviewsCount?: number;
 }
 
 interface NavItemDef {
@@ -39,10 +39,23 @@ interface NavItemDef {
 const PRIMARY_NAV_ITEMS: NavItemDef[] = [
   { id: 'customers', label: 'العملاء', shortLabel: 'العملاء', icon: Users },
   { id: 'orders', label: 'متابعة وواتساب', shortLabel: 'الطلبات', icon: Send },
-  { id: 'web-orders', label: 'طلبات الموقع', shortLabel: 'طلبات الموقع', icon: ShoppingBag },
 ];
 
 const MENU_NAV_ITEMS: NavItemDef[] = [
+  {
+    id: 'reviews',
+    label: 'تقييمات',
+    shortLabel: 'تقييمات',
+    subtitle: 'تقييمات ورسائل العملاء وطلبات الضبط بعد الاستلام',
+    icon: Star,
+  },
+  {
+    id: 'settings',
+    label: 'الإعدادات',
+    shortLabel: 'الإعدادات',
+    subtitle: 'تخصيص رسائل واتساب للعملاء والأعياد والتقييم',
+    icon: Settings,
+  },
   {
     id: 'repair-orders',
     label: 'واتساب التصليحات',
@@ -85,14 +98,6 @@ const MENU_NAV_ITEMS: NavItemDef[] = [
     subtitle: 'آخر مزامنة ناجحة، التعديلات المعلقة وسجل أخطاء Firestore',
     icon: Activity,
   },
-  {
-    id: 'web-control',
-    label: 'لوحة التحكم للموقع',
-    shortLabel: 'لوحة الموقع',
-    subtitle: 'إدارة منتجات الموقع وتوفرها لحظياً',
-    icon: Globe,
-    highlight: true,
-  },
 ];
 
 export const Header: React.FC<HeaderProps> = ({
@@ -100,8 +105,8 @@ export const Header: React.FC<HeaderProps> = ({
   onNavigate,
   onAddCustomer,
   shopName,
-  pendingWebOrdersCount = 0,
   syncIssuesCount = 0,
+  unreadReviewsCount = 0,
 }) => {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuContainerRef = useRef<HTMLDivElement | null>(null);
@@ -170,7 +175,7 @@ export const Header: React.FC<HeaderProps> = ({
               {PRIMARY_NAV_ITEMS.map((item) => {
                 const Icon = item.icon;
                 const isActive = activePage === item.id;
-                const badgeCount = item.id === 'web-orders' ? pendingWebOrdersCount : 0;
+                const showReviewsBadge = item.id === 'reviews' && unreadReviewsCount > 0;
                 return (
                   <a
                     key={item.id}
@@ -188,9 +193,9 @@ export const Header: React.FC<HeaderProps> = ({
                   >
                     <Icon className="w-3.5 h-3.5 lg:w-4 lg:h-4 shrink-0 opacity-85" />
                     <span>{item.label}</span>
-                    {badgeCount > 0 && (
-                      <span className="min-w-[18px] h-[18px] px-1 rounded-md bg-rose-600 text-white text-[10px] font-extrabold inline-flex items-center justify-center tabular-nums">
-                        {badgeCount}
+                    {showReviewsBadge && (
+                      <span className="min-w-[18px] h-[18px] px-1 rounded-md bg-amber-600 text-white text-[10px] font-extrabold inline-flex items-center justify-center tabular-nums">
+                        {unreadReviewsCount > 99 ? '99+' : unreadReviewsCount}
                       </span>
                     )}
                   </a>
@@ -220,6 +225,11 @@ export const Header: React.FC<HeaderProps> = ({
                 <span className="hidden sm:inline">
                   {activeMenuItem ? activeMenuItem.shortLabel : 'القائمة'}
                 </span>
+                {unreadReviewsCount > 0 && (
+                  <span className="min-w-[18px] h-[18px] px-1 rounded-md bg-amber-600 text-white text-[10px] font-extrabold inline-flex items-center justify-center tabular-nums">
+                    {unreadReviewsCount > 99 ? '99+' : unreadReviewsCount}
+                  </span>
+                )}
                 <ChevronDown
                   className={`hidden sm:inline w-3.5 h-3.5 transition-transform ${
                     menuOpen ? 'rotate-180' : ''
@@ -281,6 +291,11 @@ export const Header: React.FC<HeaderProps> = ({
                           <span className="min-w-0 flex-1">
                             <span className="flex items-center justify-between gap-2 text-xs sm:text-sm font-bold leading-tight">
                               <span>{item.label}</span>
+                              {item.id === 'reviews' && unreadReviewsCount > 0 && (
+                                <span className="min-w-[18px] h-[18px] px-1 rounded-md bg-amber-600 text-white text-[10px] font-extrabold inline-flex items-center justify-center tabular-nums">
+                                  {unreadReviewsCount > 99 ? '99+' : unreadReviewsCount}
+                                </span>
+                              )}
                               {item.id === 'sync-status' && syncIssuesCount > 0 && (
                                 <span className="min-w-[18px] h-[18px] px-1 rounded-md bg-rose-600 text-white text-[10px] font-extrabold inline-flex items-center justify-center tabular-nums">
                                   {syncIssuesCount}
@@ -321,11 +336,10 @@ export const Header: React.FC<HeaderProps> = ({
         aria-label="التنقل السريع"
         className="md:hidden fixed bottom-0 left-0 right-0 z-40 border-t border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-[#101c28]/95 backdrop-blur-md pb-[env(safe-area-inset-bottom,0px)]"
       >
-        <div className="grid grid-cols-4 h-14 px-1">
+        <div className="grid grid-cols-3 h-14 px-1">
           {PRIMARY_NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const isActive = activePage === item.id;
-            const badgeCount = item.id === 'web-orders' ? pendingWebOrdersCount : 0;
             return (
               <button
                 key={item.id}
@@ -342,11 +356,6 @@ export const Header: React.FC<HeaderProps> = ({
                 <span className="text-[10px] leading-tight whitespace-nowrap">
                   {item.shortLabel}
                 </span>
-                {badgeCount > 0 && (
-                  <span className="absolute top-1 left-2 min-w-[16px] h-[16px] px-1 rounded-md bg-rose-600 text-white text-[9px] font-extrabold inline-flex items-center justify-center tabular-nums">
-                    {badgeCount}
-                  </span>
-                )}
               </button>
             );
           })}
@@ -356,15 +365,22 @@ export const Header: React.FC<HeaderProps> = ({
             onClick={() => setMenuOpen((prev) => !prev)}
             aria-label="المزيد من الصفحات"
             aria-expanded={menuOpen}
-            className={`flex flex-col items-center justify-center gap-0.5 min-h-[44px] px-1 rounded-lg transition-colors cursor-pointer ${
+            className={`relative flex flex-col items-center justify-center gap-0.5 min-h-[44px] px-1 rounded-lg transition-colors cursor-pointer ${
               activeMenuItem || menuOpen
                 ? 'text-[#a8832f] dark:text-[#e8cf8b] font-bold'
                 : 'text-slate-500 dark:text-slate-400 font-medium'
             }`}
           >
-            <Menu className="w-4 h-4 shrink-0" />
+            <span className="relative inline-flex">
+              <Menu className="w-4 h-4 shrink-0" />
+              {unreadReviewsCount > 0 && (
+                <span className="absolute -top-1.5 -left-2.5 min-w-[15px] h-[15px] px-1 rounded-md bg-amber-600 text-white text-[9px] font-extrabold inline-flex items-center justify-center tabular-nums">
+                  {unreadReviewsCount > 99 ? '99+' : unreadReviewsCount}
+                </span>
+              )}
+            </span>
             <span className="text-[10px] leading-tight whitespace-nowrap">
-              {activeMenuItem ? activeMenuItem.shortLabel : 'المزيد'}
+              {activeMenuItem ? activeMenuItem.shortLabel : 'القائمة'}
             </span>
           </button>
         </div>

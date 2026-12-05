@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { CustomerRecord } from '../types/optics';
-import { collectPickupReminders } from '../utils/optics';
+import { collectPickupReminders, collectTodaysBirthdays } from '../utils/optics';
 
 const NOTIF_ENABLED_KEY = 'mido_pickup_notifications_enabled_v1';
 const NOTIF_LAST_SIG_KEY = 'mido_pickup_notifications_last_sig_v1';
+const BIRTHDAY_LAST_SIG_KEY = 'mido_birthday_notifications_last_sig_v1';
 
 export type NotificationPermissionState =
   | 'default'
@@ -99,6 +100,11 @@ export function usePickupNotifications(params: {
     [customers, shopName]
   );
 
+  const todaysBirthdays = useMemo(
+    () => collectTodaysBirthdays(customers, new Date()),
+    [customers]
+  );
+
   // Sync permission state when window regains focus (user may change browser settings)
   useEffect(() => {
     const refreshPermission = () => setPermission(getBrowserPermission());
@@ -126,6 +132,45 @@ export function usePickupNotifications(params: {
       onNavigateToOrders
     );
   }, [permission, enabled, summary, onNavigateToOrders]);
+
+  // Automatically notify once per day when any customer has a birthday today
+  useEffect(() => {
+    if (permission !== 'granted' || !enabled || todaysBirthdays.length === 0) {
+      return;
+    }
+    const now = new Date();
+    const dayKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
+      now.getDate()
+    ).padStart(2, '0')}`;
+    const idsSig = todaysBirthdays
+      .map((c) => c.id)
+      .sort()
+      .join(',');
+    const birthdaySig = `${dayKey}|b:${idsSig}`;
+    try {
+      const lastSig = localStorage.getItem(BIRTHDAY_LAST_SIG_KEY);
+      if (lastSig === birthdaySig) return;
+      localStorage.setItem(BIRTHDAY_LAST_SIG_KEY, birthdaySig);
+    } catch {
+      // proceed even if localStorage fails
+    }
+
+    const names = todaysBirthdays
+      .slice(0, 3)
+      .map((c) => c.name)
+      .join('، ');
+    const body =
+      todaysBirthdays.length === 1
+        ? `عيد ميلاد العميل ${names} اليوم — افتح صفحة متابعة واتساب لإرسال التهنئة.`
+        : `اليوم عيد ميلاد ${todaysBirthdays.length} عملاء (${names}) — افتح صفحة متابعة واتساب لإرسال التهنئة.`;
+
+    void dispatchBrowserNotification(
+      `أعياد ميلاد اليوم — ${shopName || 'Mido Optics'}`,
+      body,
+      `mido-birthday-${birthdaySig}`,
+      onNavigateToOrders
+    );
+  }, [permission, enabled, todaysBirthdays, shopName, onNavigateToOrders]);
 
   const enableAndNotify = useCallback(async (): Promise<{
     ok: boolean;

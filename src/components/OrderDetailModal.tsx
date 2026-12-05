@@ -84,6 +84,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
     customer,
     trackingUrl,
     template: settings.waTemplate,
+    readyTemplate: settings.readyWaTemplate,
     shopName: settings.shopName,
   });
   const readyMessage = dispatch.message;

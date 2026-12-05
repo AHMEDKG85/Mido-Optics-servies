@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Cake,
   Download,
   Edit3,
   Eye,
@@ -14,8 +15,10 @@ import {
 import { CustomerRecord, ORDER_STAGES, USAGE_TYPE_LABELS } from '../types/optics';
 import {
   calculateRemaining,
+  formatArabicBirthday,
   formatArabicDateTime,
   formatArabicPickupDate,
+  isBirthdayToday,
 } from '../utils/optics';
 
 interface CustomersPageProps {
@@ -226,7 +229,25 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({
                               className="w-8 h-8 rounded-lg object-cover border border-slate-200 dark:border-slate-700 shrink-0"
                             />
                           ) : null}
-                          <span className="max-w-[140px] truncate">{c.name}</span>
+                          <div>
+                            <span className="max-w-[140px] truncate block">{c.name}</span>
+                            {c.birthday && (
+                              <span
+                                className={`inline-flex items-center gap-1 text-[11px] mt-0.5 ${
+                                  isBirthdayToday(c.birthday)
+                                    ? 'font-bold text-[#a8832f] dark:text-[#e8cf8b]'
+                                    : 'text-slate-500 dark:text-slate-400'
+                                }`}
+                              >
+                                <Cake className="w-3 h-3 shrink-0" />
+                                <span>
+                                  {isBirthdayToday(c.birthday)
+                                    ? 'عيد ميلاده اليوم'
+                                    : formatArabicBirthday(c.birthday)}
+                                </span>
+                              </span>
+                            )}
+                          </div>
                         </div>
                       </td>
                       <td
@@ -414,6 +435,25 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({
                         <span>·</span>
                         <span className="tabular-nums">
                           التسليم: {formatArabicPickupDate(c.pickupDate)}
+                        </span>
+                      </>
+                    )}
+                    {c.birthday && (
+                      <>
+                        <span>·</span>
+                        <span
+                          className={`inline-flex items-center gap-1 tabular-nums ${
+                            isBirthdayToday(c.birthday)
+                              ? 'font-bold text-[#a8832f] dark:text-[#e8cf8b]'
+                              : ''
+                          }`}
+                        >
+                          <Cake className="w-3 h-3 shrink-0" />
+                          <span>
+                            {isBirthdayToday(c.birthday)
+                              ? 'عيد ميلاده اليوم'
+                              : `الميلاد: ${formatArabicBirthday(c.birthday)}`}
+                          </span>
                         </span>
                       </>
                     )}
