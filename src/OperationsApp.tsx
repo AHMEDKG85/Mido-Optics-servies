@@ -1103,6 +1103,16 @@ function MidoOpticsApp() {
                   }
                 });
               }}
+              onDeleteFeedback={(tok) => {
+                void store.deleteOrderFeedback(tok).then((deleted) => {
+                  if (deleted) {
+                    if (incomingFeedbackAlert?.tok === tok) {
+                      setIncomingFeedbackAlert(null);
+                    }
+                    showToast(`تم حذف تقييم ${deleted.customerName}`);
+                  }
+                });
+              }}
               onMarkAllRead={() => {
                 markReviewsAsRead(true);
                 showToast('تم تحديد جميع التقييمات كمقروءة');

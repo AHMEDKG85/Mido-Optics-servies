@@ -9,6 +9,7 @@ import {
   MessageSquareText,
   Search,
   Star,
+  Trash2,
   Wrench,
 } from 'lucide-react';
 import { CustomerRecord, OrderFeedbackRecord } from '../types/optics';
@@ -27,6 +28,7 @@ interface ReviewsPageProps {
   shopName: string;
   lastSeenAtMs: number;
   onResolveAdjustment: (tok: string) => void;
+  onDeleteFeedback: (tok: string) => void;
   onMarkAllRead: () => void;
   onOpenCustomerOrder: (customer: CustomerRecord) => void;
   onOpenArchive: () => void;
@@ -64,12 +66,14 @@ export const ReviewsPage: React.FC<ReviewsPageProps> = ({
   shopName,
   lastSeenAtMs,
   onResolveAdjustment,
+  onDeleteFeedback,
   onMarkAllRead,
   onOpenCustomerOrder,
   onOpenArchive,
 }) => {
   const [filter, setFilter] = useState<ReviewFilterMode>('all');
   const [search, setSearch] = useState('');
+  const [armedDeleteTok, setArmedDeleteTok] = useState<string | null>(null);
 
   const customerByTok = useMemo(() => {
     const map = new Map<string, CustomerRecord>();
@@ -476,6 +480,39 @@ export const ReviewsPage: React.FC<ReviewsPageProps> = ({
                     >
                       <Eye className="w-3.5 h-3.5 text-[#c9a24b]" />
                       <span>عرض الطلب</span>
+                    </button>
+                  )}
+
+                  {armedDeleteTok === fb.tok ? (
+                    <div className="inline-flex items-center gap-1.5 mr-auto">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setArmedDeleteTok(null);
+                          onDeleteFeedback(fb.tok);
+                        }}
+                        className="min-h-[38px] px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>تأكيد الحذف</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setArmedDeleteTok(null)}
+                        className="min-h-[38px] px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#101c28] text-slate-600 dark:text-slate-300 text-xs font-semibold cursor-pointer whitespace-nowrap"
+                      >
+                        إلغاء
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setArmedDeleteTok(fb.tok)}
+                      aria-label={`حذف تقييم ${fb.customerName}`}
+                      className="min-h-[38px] px-3 py-1.5 rounded-xl border border-rose-200 dark:border-rose-800/70 bg-white dark:bg-[#101c28] text-rose-600 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/35 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap mr-auto"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>حذف</span>
                     </button>
                   )}
                 </div>

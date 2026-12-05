@@ -1865,10 +1865,13 @@ export function useOpticsStore() {
             serverFeedbacks.push(normalized);
           }
         }
+        const fromServer = !snapshot.metadata.fromCache;
         setOrderFeedbacks((prev) => {
           const merged = new Map<string, OrderFeedbackRecord>();
           for (const localItem of prev) {
-            merged.set(localItem.tok, localItem);
+            if (!fromServer || !localItem.ownerId || localItem.ownerId !== user.uid) {
+              merged.set(localItem.tok, localItem);
+            }
           }
           for (const srv of serverFeedbacks) {
             merged.set(srv.tok, srv);
@@ -3328,6 +3331,38 @@ export function useOpticsStore() {
     [orderFeedbacks, user]
   );
 
+  const deleteOrderFeedback = useCallback(
+    async (tok: string): Promise<OrderFeedbackRecord | null> => {
+      const cleanTok = sanitizeToken(tok);
+      if (!cleanTok) return null;
+      const target = orderFeedbacks.find((item) => item.tok === cleanTok) ?? null;
+      if (!target) return null;
+
+      setOrderFeedbacks((prev) => prev.filter((item) => item.tok !== cleanTok));
+
+      if (user && user.emailVerified) {
+        try {
+          await deleteDoc(doc(db, 'orderFeedback', cleanTok));
+        } catch (err) {
+          appendSyncErrorLog({
+            source: 'firestore',
+            operationType: OperationType.DELETE,
+            path: `orderFeedback/${cleanTok}`,
+            error: err,
+          });
+          try {
+            handleFirestoreError(err, OperationType.DELETE, `orderFeedback/${cleanTok}`);
+          } catch {
+            // Structured error logged while local deletion stays responsive
+          }
+        }
+      }
+
+      return target;
+    },
+    [orderFeedbacks, user, appendSyncErrorLog]
+  );
+
   return {
     user,
     authReady,
@@ -3380,6 +3415,7 @@ export function useOpticsStore() {
     updateSettings,
     submitCustomerFeedback,
     resolveOrderFeedbackAdjustment,
+    deleteOrderFeedback,
     flushPendingOps,
     manualSync,
     checkCloudConnection,
