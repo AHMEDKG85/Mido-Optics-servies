@@ -28,14 +28,15 @@ import {
 import {
   buildBirthdayWhatsAppDispatch,
   buildStageWhatsAppDispatch,
-  buildTrackingUrl,
   buildWhatsAppUrl,
   collectTodaysBirthdays,
   formatArabicBirthday,
   formatArabicDateTime,
   formatArabicPickupDate,
   getPickupUrgency,
+  resolveCustomerTrackingUrl,
 } from '../utils/optics';
+import { deriveTrackingCode, sanitizeTrackingPin } from '../utils/trackingSync';
 import {
   copyReceiptImageToClipboard,
   shareReceiptImageWithLink,
@@ -522,12 +523,15 @@ export const OrdersWhatsAppPage: React.FC<OrdersWhatsAppPageProps> = ({
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           {filtered.map((c) => {
             const stage = Math.max(0, Math.min(4, c.status || 0));
-            const trackingUrl = buildTrackingUrl(
+            const trackingUrl = resolveCustomerTrackingUrl({
               origin,
               pathname,
-              c.tok,
-              settings.publicBaseUrl
-            );
+              customer: c,
+              publicBaseUrl: settings.publicBaseUrl,
+              trackingPortalUrl: settings.trackingPortalUrl,
+            });
+            const trackingCode = deriveTrackingCode(c);
+            const trackingPin = sanitizeTrackingPin(c.trackingPin);
             const waUrl = buildWhatsAppUrl({
               customer: c,
               trackingUrl,
@@ -607,8 +611,9 @@ export const OrdersWhatsAppPage: React.FC<OrdersWhatsAppPageProps> = ({
                       الخطوة {stage + 1} من 5
                       {lastTimestamp ? ` · ${formatArabicDateTime(lastTimestamp)}` : ''}
                     </span>
-                    <span dir="ltr" className="font-mono-num truncate max-w-[180px]">
-                      #track-{c.tok}
+                    <span dir="ltr" className="font-mono-num truncate max-w-[230px] text-[#8f6c1e] dark:text-[#e8cf8b] font-semibold">
+                      {trackingCode}
+                      {trackingPin ? ` · PIN: ${trackingPin}` : ''}
                     </span>
                   </div>
 

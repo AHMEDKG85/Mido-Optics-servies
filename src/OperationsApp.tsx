@@ -44,6 +44,7 @@ import {
   buildTrackingUrl,
   countUnreadOrPendingFeedbacks,
   formatFirebaseAuthError,
+  resolveCustomerTrackingUrl,
   summarizeOrderFeedbacks,
 } from './utils/optics';
 import {
@@ -264,12 +265,13 @@ function MidoOpticsApp() {
     ) => {
       const origin = window.location.origin;
       const pathname = window.location.pathname;
-      const trackingUrl = buildTrackingUrl(
+      const trackingUrl = resolveCustomerTrackingUrl({
         origin,
         pathname,
-        record.tok,
-        store.settings.publicBaseUrl
-      );
+        customer: record,
+        publicBaseUrl: store.settings.publicBaseUrl,
+        trackingPortalUrl: store.settings.trackingPortalUrl,
+      });
       const dispatch = buildStageWhatsAppDispatch({
         customer: record,
         trackingUrl,
@@ -326,6 +328,7 @@ function MidoOpticsApp() {
       store.settings.readyWaTemplate,
       store.settings.shopName,
       store.settings.publicBaseUrl,
+      store.settings.trackingPortalUrl,
     ]
   );
 
@@ -415,12 +418,13 @@ function MidoOpticsApp() {
         navigate('orders');
         showToast('تم حفظ العميل وتنزيل صورة الوصل وتجهيزها للإرسال مع رابط المتابعة');
       } else {
-        const trackingUrl = buildTrackingUrl(
-          window.location.origin,
-          window.location.pathname,
-          record.tok,
-          store.settings.publicBaseUrl
-        );
+        const trackingUrl = resolveCustomerTrackingUrl({
+          origin: window.location.origin,
+          pathname: window.location.pathname,
+          customer: record,
+          publicBaseUrl: store.settings.publicBaseUrl,
+          trackingPortalUrl: store.settings.trackingPortalUrl,
+        });
         void generateReceiptImageAsset({
           customer: record,
           shopName: store.settings.shopName || 'Mido Optics',
@@ -1198,7 +1202,9 @@ function MidoOpticsApp() {
           {routeState.page === 'settings' && (
             <SettingsPage
               settings={store.settings}
+              trackingSyncStatus={store.trackingSyncStatus}
               onUpdateSettings={store.updateSettings}
+              onSyncTrackingOrders={store.syncAllTrackingOrders}
               onToast={showToast}
             />
           )}

@@ -119,6 +119,12 @@
           "type": "boolean",
           "description": "Whether the customer has already picked up the glasses."
         },
+        "trackingPin": {
+          "type": "string",
+          "maxLength": 12,
+          "pattern": "^([A-Za-z0-9]{4,12})?$",
+          "description": "Optional per-order customer verification PIN for the standalone tracking portal."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -331,6 +337,11 @@
           "type": "string",
           "maxLength": 200,
           "description": "Optional public base URL for generated customer tracking links."
+        },
+        "trackingPortalUrl": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Optional standalone MIDO OPTICS order-tracking website URL (e.g. Vercel deployment)."
         },
         "websiteUrl": {
           "type": "string",

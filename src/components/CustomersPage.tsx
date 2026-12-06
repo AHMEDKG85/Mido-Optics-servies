@@ -20,6 +20,7 @@ import {
   formatArabicPickupDate,
   isBirthdayToday,
 } from '../utils/optics';
+import { deriveTrackingCode, sanitizeTrackingPin } from '../utils/trackingSync';
 
 interface CustomersPageProps {
   customers: CustomerRecord[];
@@ -231,6 +232,15 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({
                           ) : null}
                           <div>
                             <span className="max-w-[140px] truncate block">{c.name}</span>
+                            <span
+                              dir="ltr"
+                              className="inline-block font-mono-num text-[10px] font-bold text-[#8f6c1e] dark:text-[#e8cf8b] mt-0.5"
+                            >
+                              {deriveTrackingCode(c)}
+                              {sanitizeTrackingPin(c.trackingPin)
+                                ? ` · PIN ${sanitizeTrackingPin(c.trackingPin)}`
+                                : ''}
+                            </span>
                             {c.birthday && (
                               <span
                                 className={`inline-flex items-center gap-1 text-[11px] mt-0.5 ${
@@ -413,6 +423,15 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({
                           </span>
                           <span>·</span>
                           <span className="tabular-nums">{formatArabicDateTime(c.date)}</span>
+                        </p>
+                        <p
+                          dir="ltr"
+                          className="text-[11px] font-mono-num font-bold text-[#8f6c1e] dark:text-[#e8cf8b] mt-0.5"
+                        >
+                          {deriveTrackingCode(c)}
+                          {sanitizeTrackingPin(c.trackingPin)
+                            ? ` · PIN: ${sanitizeTrackingPin(c.trackingPin)}`
+                            : ''}
                         </p>
                       </div>
                     </div>

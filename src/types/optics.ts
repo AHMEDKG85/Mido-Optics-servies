@@ -29,6 +29,7 @@ export interface CustomerRecord {
   status: number;
   hist: Array<number | null>;
   tok: string;
+  trackingPin?: string;
   pickupDate: string;
   delivered: boolean;
 }
@@ -99,6 +100,7 @@ export interface ShopSettings {
   feedbackWaTemplate?: string;
   birthdayWaTemplate?: string;
   publicBaseUrl: string;
+  trackingPortalUrl?: string;
   websiteUrl?: string;
   autoTransferWebOrdersToWhatsApp?: boolean;
 }

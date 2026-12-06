@@ -1,14 +1,19 @@
 import React, { useEffect, useState } from 'react';
 import {
   Cake,
+  CheckCircle2,
+  ExternalLink,
   Eye,
+  Globe,
   MessageCircle,
   PackageCheck,
+  RefreshCw,
   RotateCcw,
   Save,
   Settings as SettingsIcon,
   Star,
 } from 'lucide-react';
+import type { TrackingSyncStatus } from '../hooks/useOpticsStore';
 import {
   CustomerRecord,
   DEFAULT_BIRTHDAY_WA_TEMPLATE,
@@ -23,11 +28,20 @@ import {
   renderFeedbackWhatsAppMessage,
   renderReadyPickupMessage,
   renderWhatsAppMessage,
+  resolveCustomerTrackingUrl,
 } from '../utils/optics';
+import {
+  DEFAULT_SUGGESTED_TRACKING_PORTAL_URL,
+  sanitizeTrackingPortalUrl,
+} from '../utils/trackingSync';
 
 interface SettingsPageProps {
   settings: ShopSettings;
+  trackingSyncStatus?: TrackingSyncStatus;
   onUpdateSettings: (patch: Partial<ShopSettings>) => Promise<void>;
+  onSyncTrackingOrders?: (
+    portalUrlOverride?: string
+  ) => Promise<{ ok: boolean; syncedCount: number; remoteOk: boolean; message: string }>;
   onToast: (msg: string) => void;
 }
 
@@ -62,6 +76,8 @@ const TEMPLATE_CONFIGS: TemplateConfig[] = [
       ['{name}', 'اسم العميل'],
       ['{status}', 'المرحلة الحالية'],
       ['{link}', 'رابط المتابعة'],
+      ['{code}', 'كود التتبع'],
+      ['{pin}', 'رمز التحقق PIN'],
       ['{frame}', 'الشمبر'],
       ['{lens}', 'العدسات'],
       ['{rest}', 'المتبقي'],
@@ -85,6 +101,8 @@ const TEMPLATE_CONFIGS: TemplateConfig[] = [
       ['{frame}', 'الشمبر'],
       ['{lens}', 'العدسات'],
       ['{rest}', 'المتبقي'],
+      ['{code}', 'كود التتبع'],
+      ['{pin}', 'رمز التحقق PIN'],
       ['{link}', 'رابط المتابعة'],
     ],
   },
@@ -140,13 +158,16 @@ const SAMPLE_CUSTOMER: CustomerRecord = {
   status: 2,
   hist: [Date.now()],
   tok: 'preview123',
+  trackingPin: '4829',
   pickupDate: '2026-12-08',
   delivered: false,
 };
 
 export const SettingsPage: React.FC<SettingsPageProps> = ({
   settings,
+  trackingSyncStatus,
   onUpdateSettings,
+  onSyncTrackingOrders,
   onToast,
 }) => {
   const [templates, setTemplates] = useState<Record<TemplateFieldKey, string>>({
@@ -155,7 +176,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     feedbackWaTemplate: settings.feedbackWaTemplate || DEFAULT_FEEDBACK_WA_TEMPLATE,
     birthdayWaTemplate: settings.birthdayWaTemplate || DEFAULT_BIRTHDAY_WA_TEMPLATE,
   });
+  const [trackingPortalInput, setTrackingPortalInput] = useState(
+    settings.trackingPortalUrl || ''
+  );
   const [saving, setSaving] = useState(false);
+  const [syncingPortal, setSyncingPortal] = useState(false);
 
   useEffect(() => {
     setTemplates({
@@ -164,11 +189,20 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       feedbackWaTemplate: settings.feedbackWaTemplate || DEFAULT_FEEDBACK_WA_TEMPLATE,
       birthdayWaTemplate: settings.birthdayWaTemplate || DEFAULT_BIRTHDAY_WA_TEMPLATE,
     });
+    setTrackingPortalInput(settings.trackingPortalUrl || '');
   }, [settings]);
 
   const origin = typeof window !== 'undefined' ? window.location.origin : 'https://mido-optics.web.app';
   const pathname = typeof window !== 'undefined' ? window.location.pathname : '/';
-  const previewTrackingUrl = buildTrackingUrl(
+  const cleanedDraftPortalUrl = sanitizeTrackingPortalUrl(trackingPortalInput);
+  const previewTrackingUrl = resolveCustomerTrackingUrl({
+    origin,
+    pathname,
+    customer: SAMPLE_CUSTOMER,
+    publicBaseUrl: settings.publicBaseUrl,
+    trackingPortalUrl: cleanedDraftPortalUrl,
+  });
+  const previewFeedbackUrl = buildTrackingUrl(
     origin,
     pathname,
     SAMPLE_CUSTOMER.tok,
@@ -205,7 +239,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     if (key === 'feedbackWaTemplate') {
       return renderFeedbackWhatsAppMessage({
         customer: SAMPLE_CUSTOMER,
-        trackingUrl: previewTrackingUrl,
+        trackingUrl: previewFeedbackUrl,
         shopName: effectiveShopName,
         template: templateValue || DEFAULT_FEEDBACK_WA_TEMPLATE,
       });
@@ -222,6 +256,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     setSaving(true);
     try {
       await onUpdateSettings({
+        trackingPortalUrl: sanitizeTrackingPortalUrl(trackingPortalInput),
         waTemplate: templates.waTemplate.trim() || DEFAULT_WA_TEMPLATE,
         readyWaTemplate: templates.readyWaTemplate.trim() || DEFAULT_READY_WA_TEMPLATE,
         feedbackWaTemplate:
@@ -229,9 +264,27 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         birthdayWaTemplate:
           templates.birthdayWaTemplate.trim() || DEFAULT_BIRTHDAY_WA_TEMPLATE,
       });
-      onToast('تم حفظ جميع رسائل الواتساب المخصصة ومزامنتها');
+      onToast('تم حفظ الإعدادات ورسائل الواتساب ورابط موقع التتبع ومزامنتها');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleSaveAndSyncTrackingPortal = async () => {
+    const cleanUrl = sanitizeTrackingPortalUrl(trackingPortalInput);
+    if (trackingPortalInput.trim() && !cleanUrl) {
+      onToast('يرجى إدخال رابط HTTPS صالح لموقع التتبع المستقل');
+      return;
+    }
+    setSyncingPortal(true);
+    try {
+      await onUpdateSettings({ trackingPortalUrl: cleanUrl });
+      if (onSyncTrackingOrders) {
+        const res = await onSyncTrackingOrders(cleanUrl);
+        onToast(res.message);
+      }
+    } finally {
+      setSyncingPortal(false);
     }
   };
 
@@ -282,6 +335,100 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       </div>
 
       <form onSubmit={(e) => void handleSaveAll(e)} className="space-y-6">
+        {/* Standalone Order Tracking Portal Link & Sync */}
+        <article
+          aria-label="ربط موقع التتبع المستقل"
+          className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#15232f] p-4 sm:p-6 space-y-4"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="space-y-1">
+              <h2 className="text-base sm:text-lg font-extrabold flex items-center gap-2">
+                <Globe className="w-5 h-5 text-[#c9a24b]" />
+                <span>ربط موقع تتبع الطلبات المستقل (MIDO OPTICS Tracking)</span>
+              </h2>
+              <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 leading-relaxed">
+                عند إضافة رابط موقع التتبع المستقل (Vercel) ومزامنة الطلبات، يتم توليد كود تتبع{' '}
+                <span dir="ltr" className="font-mono-num font-bold">MDO-XXXXXXXX</span> ورمز تحقق{' '}
+                <span dir="ltr" className="font-mono-num font-bold">PIN</span> من 4 أرقام لكل عميل، وتُرسل في رسائل الواتساب والفاتورة تلقائياً دون مشاركة بيانات العميل الخاصة.
+              </p>
+            </div>
+            {cleanedDraftPortalUrl && (
+              <a
+                href={cleanedDraftPortalUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#f3f9fd] dark:bg-[#1b3042] text-[#8f6c1e] dark:text-[#e8cf8b] text-xs font-bold inline-flex items-center gap-1.5 hover:border-[#c9a24b]"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span>فتح موقع التتبع</span>
+              </a>
+            )}
+          </div>
+
+          <div className="space-y-2">
+            <label
+              htmlFor="tracking-portal-url"
+              className="block text-xs font-bold text-slate-700 dark:text-slate-200"
+            >
+              رابط موقع التتبع المستقل (Vercel URL)
+            </label>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                id="tracking-portal-url"
+                type="url"
+                dir="ltr"
+                value={trackingPortalInput}
+                onChange={(e) => setTrackingPortalInput(e.target.value)}
+                placeholder={DEFAULT_SUGGESTED_TRACKING_PORTAL_URL}
+                className="flex-1 min-w-[230px] min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#f3f9fd] dark:bg-[#0d1722] text-sm font-mono-num focus:outline-none focus:border-[#c9a24b]"
+              />
+              <button
+                type="button"
+                onClick={() => setTrackingPortalInput(DEFAULT_SUGGESTED_TRACKING_PORTAL_URL)}
+                className="min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#192b3b] text-slate-700 dark:text-slate-200 hover:border-[#c9a24b] text-xs font-semibold cursor-pointer whitespace-nowrap"
+              >
+                استخدام الرابط الافتراضي
+              </button>
+              <button
+                type="button"
+                disabled={syncingPortal}
+                onClick={() => void handleSaveAndSyncTrackingPortal()}
+                className="min-h-[44px] px-4 py-2 rounded-xl bg-gradient-to-br from-[#d9b65c] to-[#a8832f] hover:from-[#e3c26e] hover:to-[#977427] text-white text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 shadow-sm transition-all active:scale-[0.98] cursor-pointer whitespace-nowrap disabled:opacity-60"
+              >
+                <RefreshCw className={`w-4 h-4 ${syncingPortal ? 'animate-spin' : ''}`} />
+                <span>
+                  {syncingPortal ? 'جاري المزامنة...' : 'مزامنة جميع الطلبات مع موقع التتبع الآن'}
+                </span>
+              </button>
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-slate-200/80 dark:border-slate-700/70 bg-[#f8fbfd] dark:bg-[#101c28] p-3 text-xs space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-bold text-slate-600 dark:text-slate-300">
+                معاينة رابط المتابعة للعميل:
+              </span>
+              <span dir="ltr" className="font-mono-num text-[#8f6c1e] dark:text-[#e8cf8b] break-all">
+                {previewTrackingUrl}
+              </span>
+            </div>
+            {trackingSyncStatus?.message && (
+              <p
+                className={`flex items-center gap-1.5 font-semibold pt-1 ${
+                  trackingSyncStatus.state === 'error'
+                    ? 'text-rose-600 dark:text-rose-400'
+                    : trackingSyncStatus.state === 'partial'
+                    ? 'text-amber-700 dark:text-amber-300'
+                    : 'text-emerald-700 dark:text-emerald-400'
+                }`}
+              >
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>{trackingSyncStatus.message}</span>
+              </p>
+            )}
+          </div>
+        </article>
+
         {/* All 4 WhatsApp Message Templates */}
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2 px-1">

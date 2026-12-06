@@ -768,3 +768,439 @@ export async function verifyTrackingOrder(
     },
   };
 }
+
+const DEFAULT_STORE_FIREBASE_PROJECT_ID = 'gen-lang-client-0555694047';
+const DEFAULT_SYNC_ADMIN_EMAILS = [
+  'a3972098@gmail.com',
+  'ah429034@gmail.com',
+  'ahmeddres66@gmail.com',
+  'm64152228@gmail.com',
+];
+
+let cachedFirebaseCerts: Record<string, string> = {};
+let cachedFirebaseCertsExpireAt = 0;
+
+async function fetchFirebaseX509Certificates(): Promise<Record<string, string>> {
+  if (Date.now() < cachedFirebaseCertsExpireAt && Object.keys(cachedFirebaseCerts).length > 0) {
+    return cachedFirebaseCerts;
+  }
+  const response = await fetch(
+    'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com'
+  );
+  if (!response.ok) {
+    throw new Error('Unable to fetch Firebase signing certificates');
+  }
+  const certs = (await response.json()) as Record<string, string>;
+  const maxAge = Number(
+    /max-age=(\d+)/i.exec(response.headers.get('cache-control') || '')?.[1] || 3600
+  );
+  cachedFirebaseCerts = certs;
+  cachedFirebaseCertsExpireAt = Date.now() + Math.max(60, Math.min(maxAge, 3600)) * 1000;
+  return certs;
+}
+
+export async function verifyStoreFirebaseIdToken(
+  rawToken: string,
+  options?: {
+    projectId?: string;
+    allowedEmails?: Set<string>;
+    certificatesOverride?: Record<string, string>;
+  }
+): Promise<{ valid: boolean; email?: string; uid?: string }> {
+  try {
+    const parts = rawToken.split('.');
+    if (parts.length !== 3 || rawToken.length > 10_000) return { valid: false };
+    const header = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8')) as {
+      alg?: string;
+      kid?: string;
+    };
+    const claims = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as {
+      aud?: string;
+      iss?: string;
+      sub?: string;
+      email?: string;
+      email_verified?: boolean;
+      exp?: number;
+      iat?: number;
+    };
+    const expectedProjectId =
+      (options?.projectId ||
+        String(process.env.STORE_FIREBASE_PROJECT_ID || '').trim() ||
+        DEFAULT_STORE_FIREBASE_PROJECT_ID);
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (
+      header.alg !== 'RS256' ||
+      !header.kid ||
+      claims.aud !== expectedProjectId ||
+      claims.iss !== `https://securetoken.google.com/${expectedProjectId}` ||
+      !claims.sub ||
+      claims.sub.length > 128 ||
+      claims.email_verified !== true ||
+      !claims.email ||
+      !claims.exp ||
+      claims.exp <= nowSec ||
+      !claims.iat ||
+      claims.iat > nowSec + 60
+    ) {
+      return { valid: false };
+    }
+
+    const certs = options?.certificatesOverride ?? (await fetchFirebaseX509Certificates());
+    const cert = certs[header.kid];
+    if (!cert) return { valid: false };
+    const verifier = crypto.createVerify('RSA-SHA256');
+    verifier.update(`${parts[0]}.${parts[1]}`);
+    verifier.end();
+    if (!verifier.verify(cert, Buffer.from(parts[2], 'base64url'))) {
+      return { valid: false };
+    }
+
+    const email = claims.email.trim().toLowerCase();
+    const configuredAdminEmails = String(process.env.TRACKING_SYNC_ADMIN_EMAILS || '')
+      .split(',')
+      .map((e) => e.trim().toLowerCase())
+      .filter(Boolean);
+    const allowAllVerified =
+      String(process.env.TRACKING_ALLOW_ANY_VERIFIED_STORE_USER || '').trim() === 'true';
+
+    if (!allowAllVerified) {
+      const allowedSet =
+        options?.allowedEmails ??
+        new Set(
+          configuredAdminEmails.length > 0 ? configuredAdminEmails : DEFAULT_SYNC_ADMIN_EMAILS
+        );
+      if (!allowedSet.has(email)) {
+        return { valid: false };
+      }
+    }
+
+    return { valid: true, email, uid: claims.sub };
+  } catch {
+    return { valid: false };
+  }
+}
+
+export async function authorizeTrackingSyncRequest(params: {
+  syncSecretHeader?: string;
+  authorizationHeader?: string;
+  allowDevFallback?: boolean;
+}): Promise<{ authorized: boolean; method: 'secret' | 'firebase-id-token' | 'dev' | 'none' }> {
+  const configuredSecret = String(process.env.MIDO_SYNC_SECRET || '').trim();
+  const headerSecret = String(params.syncSecretHeader || '').trim();
+  if (configuredSecret && headerSecret) {
+    const a = Buffer.from(headerSecret, 'utf8');
+    const b = Buffer.from(configuredSecret, 'utf8');
+    if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
+      return { authorized: true, method: 'secret' };
+    }
+  }
+
+  const authHeader = String(params.authorizationHeader || '').trim();
+  const bearerToken = authHeader.toLowerCase().startsWith('bearer ')
+    ? authHeader.slice(7).trim()
+    : '';
+  if (bearerToken) {
+    if (configuredSecret) {
+      const a = Buffer.from(bearerToken, 'utf8');
+      const b = Buffer.from(configuredSecret, 'utf8');
+      if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
+        return { authorized: true, method: 'secret' };
+      }
+    }
+    const tokenCheck = await verifyStoreFirebaseIdToken(bearerToken);
+    if (tokenCheck.valid) {
+      return { authorized: true, method: 'firebase-id-token' };
+    }
+  }
+
+  if (params.allowDevFallback) {
+    return { authorized: true, method: 'dev' };
+  }
+
+  return { authorized: false, method: 'none' };
+}
+
+function isValidStoredPinHash(raw: unknown): raw is string {
+  if (typeof raw !== 'string') return false;
+  if (/^scrypt\$[0-9]+\$[0-9]+\$[0-9]+\$[a-f0-9]{16,64}\$[a-f0-9]{64,128}$/i.test(raw)) {
+    return true;
+  }
+  if (/^sha256\$[a-f0-9]{16,64}\$[a-f0-9]{64}$/i.test(raw)) {
+    return true;
+  }
+  return false;
+}
+
+export function sanitizeSyncTrackingRecord(
+  raw: unknown
+): { code: string; record: StoredTrackingOrderRecord } | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const code = normalizeTrackingCode(obj.trackingCode ?? obj.orderNumber);
+  if (!code) return null;
+
+  let pinHash = '';
+  if (isValidStoredPinHash(obj.pinHash)) {
+    pinHash = obj.pinHash;
+  } else {
+    const rawPin = normalizeVerificationPin(obj.pin);
+    if (!rawPin) return null;
+    pinHash = hashTrackingPin(rawPin);
+  }
+
+  const rawStatusIdx = clampStatusIndex(obj.statusIndex ?? 0);
+  const delivered = Boolean(obj.delivered || obj.status === 'delivered');
+  const status: OrderStepKey = delivered
+    ? 'delivered'
+    : typeof obj.status === 'string' &&
+        ORDERED_STEPS.includes(obj.status as Exclude<OrderStepKey, 'delivered'>)
+      ? (obj.status as Exclude<OrderStepKey, 'delivered'>)
+      : ORDERED_STEPS[rawStatusIdx];
+  const statusIndex = delivered
+    ? 4
+    : ORDERED_STEPS.indexOf(status as Exclude<OrderStepKey, 'delivered'>);
+
+  const rawProduct =
+    obj.product && typeof obj.product === 'object'
+      ? (obj.product as Record<string, unknown>)
+      : {};
+  const rawCategory = String(rawProduct.category || 'distance');
+  const category: OpticalUsageCategory =
+    rawCategory === 'reading' ||
+    rawCategory === 'sunglasses' ||
+    rawCategory === 'accessory' ||
+    rawCategory === 'other'
+      ? rawCategory
+      : 'distance';
+  const usageType =
+    rawProduct.usageType === 'distance' || rawProduct.usageType === 'reading'
+      ? rawProduct.usageType
+      : '';
+  const qtyNum = Number(rawProduct.quantity);
+  const quantity = Number.isFinite(qtyNum) && qtyNum >= 1 && qtyNum <= 20 ? Math.trunc(qtyNum) : 1;
+
+  const orderDate =
+    typeof obj.orderDate === 'string' && /^\d{4}-\d{2}-\d{2}/.test(obj.orderDate)
+      ? obj.orderDate.slice(0, 10)
+      : new Date().toISOString().slice(0, 10);
+  const expectedPickupDate =
+    typeof obj.expectedPickupDate === 'string' &&
+    /^\d{4}-\d{2}-\d{2}/.test(obj.expectedPickupDate)
+      ? obj.expectedPickupDate.slice(0, 10)
+      : '';
+
+  return {
+    code,
+    record: {
+      orderNumber: code,
+      orderDate,
+      expectedPickupDate,
+      status,
+      statusIndex,
+      delivered,
+      branchName: resolveLocalized(
+        obj.branchName,
+        'MIDO OPTICS — الفرع الرئيسي',
+        'MIDO OPTICS — Main Boutique'
+      ),
+      product: {
+        category,
+        frameName:
+          typeof rawProduct.frameName === 'string' && rawProduct.frameName.trim()
+            ? rawProduct.frameName.trim().slice(0, 120)
+            : 'MIDO Signature Optical Frame',
+        frameColor: resolveLocalized(rawProduct.frameColor, 'أسود × ذهبي', 'Black & Gold'),
+        lensType: resolveLocalized(
+          rawProduct.lensType,
+          'عدسات طبية عالية النقاء',
+          'Precision Optical Lenses'
+        ),
+        usageType,
+        quantity,
+        orderNote: resolveLocalized(rawProduct.orderNote, '', ''),
+      },
+      timeline: normalizeTimeline(
+        obj.timeline as StoredTrackingOrderRecord['timeline'],
+        statusIndex
+      ),
+      pinHash,
+    },
+  };
+}
+
+async function writeTrackingOrderToFirebaseRtdb(
+  rtdbBaseUrl: string,
+  code: string,
+  record: StoredTrackingOrderRecord | null
+): Promise<void> {
+  const encodedCode = encodeURIComponent(code);
+  const serviceAccount = parseServiceAccountFromEnv();
+  const dbSecret = String(process.env.FIREBASE_DATABASE_SECRET || '').trim();
+
+  let requestUrl = `${rtdbBaseUrl}/trackingOrders/${encodedCode}.json`;
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    'Content-Type': 'application/json',
+  };
+
+  if (serviceAccount) {
+    const accessToken = await getGoogleOAuthAccessToken(serviceAccount);
+    headers.Authorization = `Bearer ${accessToken}`;
+  } else if (dbSecret) {
+    requestUrl += `?auth=${encodeURIComponent(dbSecret)}`;
+  } else {
+    throw new Error('Missing Firebase RTDB server credentials');
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    const response = await fetch(requestUrl, {
+      method: record ? 'PUT' : 'DELETE',
+      headers,
+      body: record ? JSON.stringify(record) : undefined,
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      throw new Error(`RTDB write failed (${response.status})`);
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function syncTrackingOrders(
+  inputs: unknown[],
+  deps?: {
+    writeOrder?: (code: string, record: StoredTrackingOrderRecord) => Promise<void>;
+    modeOverride?: VerificationSourceMode;
+  }
+): Promise<{
+  httpStatus: number;
+  body: {
+    ok: boolean;
+    source: VerificationSourceMode;
+    syncedCodes: string[];
+    skippedCount: number;
+    error?: string;
+  };
+}> {
+  const normalizedList = inputs
+    .slice(0, 150)
+    .map(sanitizeSyncTrackingRecord)
+    .filter(
+      (item): item is { code: string; record: StoredTrackingOrderRecord } => item !== null
+    );
+
+  if (normalizedList.length === 0) {
+    return {
+      httpStatus: 400,
+      body: {
+        ok: false,
+        source: deps?.modeOverride ?? getTrackingVerificationMode().source,
+        syncedCodes: [],
+        skippedCount: inputs.length,
+        error: 'No valid tracking order payload provided.',
+      },
+    };
+  }
+
+  const rtdbBaseUrl = getNormalizedRtdbBaseUrl();
+  const mode: VerificationSourceMode =
+    deps?.modeOverride ?? (rtdbBaseUrl ? 'firebase-rtdb' : 'preview-sandbox');
+  const syncedCodes: string[] = [];
+
+  try {
+    for (const item of normalizedList) {
+      if (deps?.writeOrder) {
+        await deps.writeOrder(item.code, item.record);
+      } else if (rtdbBaseUrl) {
+        await writeTrackingOrderToFirebaseRtdb(rtdbBaseUrl, item.code, item.record);
+      } else if (String(process.env.DISABLE_TRACKING_SANDBOX || '').trim() !== 'true') {
+        PREVIEW_SANDBOX_ORDERS[item.code] = item.record;
+      } else {
+        throw new Error('Tracking database is not configured');
+      }
+      syncedCodes.push(item.code);
+    }
+
+    return {
+      httpStatus: 200,
+      body: {
+        ok: true,
+        source: mode,
+        syncedCodes,
+        skippedCount: inputs.length - normalizedList.length,
+      },
+    };
+  } catch (err) {
+    return {
+      httpStatus: 503,
+      body: {
+        ok: false,
+        source: mode,
+        syncedCodes,
+        skippedCount: inputs.length - syncedCodes.length,
+        error: err instanceof Error ? err.message : 'Unable to sync tracking order',
+      },
+    };
+  }
+}
+
+export async function removeTrackingOrder(
+  rawCode: unknown,
+  deps?: {
+    deleteOrder?: (code: string) => Promise<void>;
+    modeOverride?: VerificationSourceMode;
+  }
+): Promise<{
+  httpStatus: number;
+  body: { ok: boolean; source: VerificationSourceMode; deletedCode?: string; error?: string };
+}> {
+  const code = normalizeTrackingCode(rawCode);
+  if (!code) {
+    return {
+      httpStatus: 400,
+      body: {
+        ok: false,
+        source: deps?.modeOverride ?? getTrackingVerificationMode().source,
+        error: 'Invalid trackingCode',
+      },
+    };
+  }
+
+  const rtdbBaseUrl = getNormalizedRtdbBaseUrl();
+  const mode: VerificationSourceMode =
+    deps?.modeOverride ?? (rtdbBaseUrl ? 'firebase-rtdb' : 'preview-sandbox');
+
+  try {
+    if (deps?.deleteOrder) {
+      await deps.deleteOrder(code);
+    } else if (rtdbBaseUrl) {
+      await writeTrackingOrderToFirebaseRtdb(rtdbBaseUrl, code, null);
+    } else if (String(process.env.DISABLE_TRACKING_SANDBOX || '').trim() !== 'true') {
+      delete PREVIEW_SANDBOX_ORDERS[code];
+    } else {
+      throw new Error('Tracking database is not configured');
+    }
+
+    return {
+      httpStatus: 200,
+      body: {
+        ok: true,
+        source: mode,
+        deletedCode: code,
+      },
+    };
+  } catch (err) {
+    return {
+      httpStatus: 503,
+      body: {
+        ok: false,
+        source: mode,
+        error: err instanceof Error ? err.message : 'Unable to delete tracking order',
+      },
+    };
+  }
+}
+

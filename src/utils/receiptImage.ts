@@ -12,6 +12,7 @@ import {
   formatArabicDateTime,
   formatArabicPickupDate,
 } from './optics';
+import { deriveTrackingCode, sanitizeTrackingPin } from './trackingSync';
 
 export type ThermalRollWidth = '80mm' | '58mm';
 
@@ -246,6 +247,23 @@ export async function renderThermalReceiptCanvas(params: {
     y += qrSize + 24;
   } else {
     y += 24;
+  }
+
+  if (customer) {
+    const trackingCode = deriveTrackingCode(customer);
+    const trackingPin = sanitizeTrackingPin(customer.trackingPin);
+    if (trackingCode) {
+      ctx.direction = 'ltr';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#0f172a';
+      ctx.font = `bold ${isCompact ? 13 : 16}px monospace`;
+      ctx.fillText(
+        trackingPin ? `${trackingCode}  |  PIN: ${trackingPin}` : trackingCode,
+        width / 2,
+        y
+      );
+      y += 22;
+    }
   }
 
   ctx.direction = 'rtl';

@@ -2,10 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import {
+  authorizeTrackingSyncRequest,
   hashTrackingPin,
   normalizeTrackingCode,
   normalizeVerificationPin,
   projectPublicTrackedOrder,
+  removeTrackingOrder,
+  sanitizeSyncTrackingRecord,
+  syncTrackingOrders,
   TrackingRateLimiter,
   verifyPinAgainstHash,
   verifyTrackingOrder,
@@ -193,6 +197,76 @@ test('verifyTrackingOrder enforces PIN verification, uniform 401 errors, and rat
   assert.equal(limited.body.ok, false);
 });
 
+test('syncTrackingOrders and removeTrackingOrder sanitize, persist, and verify round-trip', async () => {
+  const store = new Map<string, StoredTrackingOrderRecord>();
+  const salt = '00112233445566778899aabbccddeeff';
+  const pinHashHex = crypto.createHash('sha256').update(`${salt}:6543`, 'utf8').digest('hex');
+
+  const syncRes = await syncTrackingOrders(
+    [
+      {
+        trackingCode: 'MDO-SYNC1',
+        orderDate: '2026-12-06',
+        expectedPickupDate: '2026-12-10',
+        status: 'lenses_arrived',
+        statusIndex: 2,
+        delivered: false,
+        customerPhone: '01000000000',
+        product: {
+          category: 'distance',
+          frameName: 'Gucci GG123',
+          lensType: 'Essilor Crizal',
+          usageType: 'distance',
+          quantity: 1,
+        },
+        pinHash: `sha256$${salt}$${pinHashHex}`,
+      },
+      { trackingCode: '../bad', pinHash: 'invalid' },
+    ],
+    {
+      writeOrder: async (code, rec) => {
+        store.set(code, rec);
+      },
+      modeOverride: 'firebase-rtdb',
+    }
+  );
+
+  assert.equal(syncRes.httpStatus, 200);
+  assert.equal(syncRes.body.ok, true);
+  assert.deepEqual(syncRes.body.syncedCodes, ['MDO-SYNC1']);
+  assert.equal(syncRes.body.skippedCount, 1);
+
+  const stored = store.get('MDO-SYNC1');
+  assert.ok(stored);
+  assert.equal('customerPhone' in (stored as unknown as Record<string, unknown>), false);
+
+  const verified = await verifyTrackingOrder(
+    { trackingCode: 'mdo-sync1', pin: '6543', clientIp: '127.0.0.1' },
+    {
+      fetchOrder: async (code) => store.get(code) ?? null,
+      modeOverride: 'firebase-rtdb',
+    }
+  );
+  assert.equal(verified.httpStatus, 200);
+  assert.equal(verified.body.ok, true);
+
+  const delRes = await removeTrackingOrder('MDO-SYNC1', {
+    deleteOrder: async (code) => {
+      store.delete(code);
+    },
+    modeOverride: 'firebase-rtdb',
+  });
+  assert.equal(delRes.httpStatus, 200);
+  assert.equal(store.has('MDO-SYNC1'), false);
+
+  assert.equal(sanitizeSyncTrackingRecord({ trackingCode: 'MDO-11', pinHash: 'plain' }), null);
+  const unauthorized = await authorizeTrackingSyncRequest({
+    authorizationHeader: 'Bearer invalid.token.here',
+    allowDevFallback: false,
+  });
+  assert.equal(unauthorized.authorized, false);
+});
+
 test('i18n helpers format dates and pickup banners cleanly in AR and EN', () => {
   const enDate = formatLocalizedIsoDate('2026-12-07', 'en');
   const arDate = formatLocalizedIsoDate('2026-12-07', 'ar');
@@ -202,3 +276,4 @@ test('i18n helpers format dates and pickup banners cleanly in AR and EN', () => 
   assert.equal(getPickupStatusBanner('2026-12-07', 4, false, 'ar'), 'جاهزة للاستلام الآن');
   assert.equal(getPickupStatusBanner('2026-12-07', 4, true, 'en'), 'Picked Up');
 });
+

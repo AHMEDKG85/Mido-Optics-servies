@@ -100,7 +100,23 @@ import {
   sanitizeWebsiteUrl,
   STARTER_PRICE_ITEMS,
 } from '../utils/optics';
+import {
+  buildTrackingSyncPayload,
+  deriveTrackingCode,
+  generateTrackingPin,
+  hashPinSha256Salted,
+  sanitizeTrackingPin,
+  sanitizeTrackingPortalUrl,
+} from '../utils/trackingSync';
 import { useOnlineStatus } from './useOnlineStatus';
+
+export interface TrackingSyncStatus {
+  state: 'idle' | 'syncing' | 'ok' | 'partial' | 'error';
+  message: string;
+  syncedCount?: number;
+  lastSyncedAt?: number;
+  remoteOk?: boolean;
+}
 
 const STORAGE_CUSTOMERS_KEY = 'mido_customers_v2';
 const LEGACY_CUSTOMERS_KEY = 'mido_customers';
@@ -168,6 +184,7 @@ const DEFAULT_SETTINGS: ShopSettings = {
   feedbackWaTemplate: DEFAULT_FEEDBACK_WA_TEMPLATE,
   birthdayWaTemplate: DEFAULT_BIRTHDAY_WA_TEMPLATE,
   publicBaseUrl: '',
+  trackingPortalUrl: '',
   websiteUrl: DEFAULT_STOREFRONT_WEBSITE_URL,
   autoTransferWebOrdersToWhatsApp: true,
 };
@@ -236,6 +253,7 @@ function readLocalSettings(): ShopSettings {
         parsed.birthdayWaTemplate || DEFAULT_BIRTHDAY_WA_TEMPLATE
       ).slice(0, 600),
       publicBaseUrl: String(parsed.publicBaseUrl || '').trim().slice(0, 200),
+      trackingPortalUrl: sanitizeTrackingPortalUrl(parsed.trackingPortalUrl),
       websiteUrl: savedUrl || DEFAULT_STOREFRONT_WEBSITE_URL,
       autoTransferWebOrdersToWhatsApp:
         typeof parsed.autoTransferWebOrdersToWhatsApp === 'boolean'
@@ -550,6 +568,11 @@ export function useOpticsStore() {
     lastSyncedAt?: number;
   }>({ state: 'idle', message: '' });
 
+  const [trackingSyncStatus, setTrackingSyncStatus] = useState<TrackingSyncStatus>({
+    state: 'idle',
+    message: '',
+  });
+
   const knownServerCustomerIds = useRef<Set<string>>(new Set());
   const knownServerPriceIds = useRef<Set<string>>(new Set());
   const knownServerRepairIds = useRef<Set<string>>(new Set());
@@ -720,6 +743,7 @@ export function useOpticsStore() {
       const safeLens = (record.lens || '').trim().slice(0, 120);
       const safePickupDate = sanitizePickupDate(record.pickupDate);
       const safeDelivered = Boolean(record.delivered);
+      const safeTrackingPin = sanitizeTrackingPin(record.trackingPin);
 
       if (existsOnServer) {
         batch.update(customerRef, {
@@ -740,6 +764,7 @@ export function useOpticsStore() {
           usageType: safeUsageType,
           status: safeStatus,
           hist: safeHist,
+          ...(safeTrackingPin ? { trackingPin: safeTrackingPin } : {}),
           pickupDate: safePickupDate,
           delivered: safeDelivered,
           updatedAt: serverTimestamp(),
@@ -767,6 +792,7 @@ export function useOpticsStore() {
           status: safeStatus,
           hist: safeHist,
           tok,
+          ...(safeTrackingPin ? { trackingPin: safeTrackingPin } : {}),
           pickupDate: safePickupDate,
           delivered: safeDelivered,
           createdAt: serverTimestamp(),
@@ -1481,6 +1507,7 @@ export function useOpticsStore() {
               d.birthdayWaTemplate || DEFAULT_BIRTHDAY_WA_TEMPLATE
             ).slice(0, 600),
             publicBaseUrl: String(d.publicBaseUrl || '').trim().slice(0, 200),
+            trackingPortalUrl: sanitizeTrackingPortalUrl(d.trackingPortalUrl),
             websiteUrl: savedUrl || DEFAULT_STOREFRONT_WEBSITE_URL,
             autoTransferWebOrdersToWhatsApp:
               typeof d.autoTransferWebOrdersToWhatsApp === 'boolean'
@@ -1932,11 +1959,179 @@ export function useOpticsStore() {
     [user, isOnline, settings.shopName, commitUpsertToFirestore]
   );
 
+  const syncCustomersToTrackingPortal = useCallback(
+    async (
+      records: CustomerRecord[],
+      portalUrlOverride?: string
+    ): Promise<{ ok: boolean; syncedCount: number; remoteOk: boolean; message: string }> => {
+      const validRecords = records.filter((rec) => sanitizeTrackingPin(rec.trackingPin).length >= 4);
+      if (validRecords.length === 0) {
+        return { ok: true, syncedCount: 0, remoteOk: false, message: 'لا توجد طلبات تحتوي على رمز PIN للمزامنة' };
+      }
+
+      const rawPortal =
+        portalUrlOverride !== undefined
+          ? portalUrlOverride
+          : settings.trackingPortalUrl || '';
+      const cleanPortalUrl = sanitizeTrackingPortalUrl(rawPortal);
+
+      try {
+        const payloads = await Promise.all(
+          validRecords.map(async (rec) => {
+            const cleanPin = sanitizeTrackingPin(rec.trackingPin);
+            const pinHash = await hashPinSha256Salted(cleanPin);
+            return buildTrackingSyncPayload({
+              customer: rec,
+              shopName: settings.shopName,
+              pinHash,
+            });
+          })
+        );
+
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (auth.currentUser) {
+          try {
+            const idToken = await auth.currentUser.getIdToken();
+            if (idToken) {
+              headers.Authorization = `Bearer ${idToken}`;
+            }
+          } catch {
+            // Proceed without Bearer token in local dev mode
+          }
+        }
+
+        const res = await fetch('/api/track/relay-sync', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            action: 'upsert',
+            orders: payloads,
+            trackingPortalUrl: cleanPortalUrl,
+          }),
+        });
+
+        const data = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          syncedCount?: number;
+          remote?: { attempted?: boolean; ok?: boolean; error?: string };
+          error?: string;
+        };
+
+        if (!res.ok || !data.ok) {
+          const msg = data.error || 'تعذر مزامنة طلبات التتبع';
+          setTrackingSyncStatus({ state: 'error', message: msg });
+          return { ok: false, syncedCount: 0, remoteOk: false, message: msg };
+        }
+
+        const syncedCount = data.syncedCount ?? payloads.length;
+        const remoteAttempted = Boolean(cleanPortalUrl);
+        const remoteOk = Boolean(data.remote?.ok);
+        const remoteErr = data.remote?.error;
+
+        if (remoteAttempted && !remoteOk) {
+          const msg = remoteErr
+            ? `تم الحفظ محلياً (${syncedCount})، وتعذر الوصول لموقع Vercel (${remoteErr})`
+            : `تم الحفظ محلياً (${syncedCount})، لم يكتمل الاتصال بموقع التتبع الخارجي بعد`;
+          setTrackingSyncStatus({
+            state: 'partial',
+            message: msg,
+            syncedCount,
+            lastSyncedAt: Date.now(),
+            remoteOk: false,
+          });
+          return { ok: true, syncedCount, remoteOk: false, message: msg };
+        }
+
+        const msg = remoteOk
+          ? `تمت مزامنة ${syncedCount} طلب مع موقع التتبع المستقل بنجاح`
+          : `تم تحديث ${syncedCount} طلب في صفحة التتبع`;
+        setTrackingSyncStatus({
+          state: 'ok',
+          message: msg,
+          syncedCount,
+          lastSyncedAt: Date.now(),
+          remoteOk,
+        });
+        return { ok: true, syncedCount, remoteOk, message: msg };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'تعذر الاتصال بخادم المزامنة';
+        setTrackingSyncStatus({ state: 'error', message: msg });
+        return { ok: false, syncedCount: 0, remoteOk: false, message: msg };
+      }
+    },
+    [settings.shopName, settings.trackingPortalUrl]
+  );
+
+  const deleteCustomerFromTrackingPortal = useCallback(
+    async (customer: CustomerRecord | undefined) => {
+      if (!customer) return;
+      const trackingCode = deriveTrackingCode(customer);
+      const cleanPortalUrl = sanitizeTrackingPortalUrl(settings.trackingPortalUrl || '');
+      try {
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (auth.currentUser) {
+          try {
+            const idToken = await auth.currentUser.getIdToken();
+            if (idToken) headers.Authorization = `Bearer ${idToken}`;
+          } catch {
+            // ignore
+          }
+        }
+        await fetch('/api/track/relay-sync', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            action: 'delete',
+            trackingCode,
+            trackingPortalUrl: cleanPortalUrl,
+          }),
+        });
+      } catch {
+        // ignore network errors during background cleanup
+      }
+    },
+    [settings.trackingPortalUrl]
+  );
+
+  const syncAllTrackingOrders = useCallback(
+    async (portalUrlOverride?: string) => {
+      setTrackingSyncStatus((prev) => ({
+        ...prev,
+        state: 'syncing',
+        message: 'جاري تجهيز ومزامنة جميع الطلبات مع موقع التتبع...',
+      }));
+
+      const backfilledRecords: CustomerRecord[] = [];
+      let changedCount = 0;
+      const nextCustomers = customers.map((c) => {
+        const existingPin = sanitizeTrackingPin(c.trackingPin);
+        if (existingPin) {
+          backfilledRecords.push(c);
+          return c;
+        }
+        changedCount += 1;
+        const updated: CustomerRecord = { ...c, trackingPin: generateTrackingPin() };
+        backfilledRecords.push(updated);
+        queueOrSyncUpsert(updated);
+        return updated;
+      });
+
+      if (changedCount > 0) {
+        setCustomers(nextCustomers);
+      }
+
+      return syncCustomersToTrackingPortal(backfilledRecords, portalUrlOverride);
+    },
+    [customers, queueOrSyncUpsert, syncCustomersToTrackingPortal]
+  );
+
   const saveCustomer = useCallback(
     (input: CustomerInput): { record: CustomerRecord; isNew: boolean } => {
       const existing = input.id ? customers.find((c) => c.id === input.id) : undefined;
       const isNew = !existing;
       const nowIso = new Date().toISOString();
+      const preservedOrNewPin =
+        sanitizeTrackingPin(existing?.trackingPin) || generateTrackingPin();
 
       const record: CustomerRecord = existing
         ? {
@@ -1956,6 +2151,7 @@ export function useOpticsStore() {
             ipd: sanitizeIpd(input.ipd),
             birthday: sanitizeBirthday(input.birthday),
             usageType: normalizeUsageType(input.usageType),
+            trackingPin: preservedOrNewPin,
             pickupDate: sanitizePickupDate(input.pickupDate),
           }
         : {
@@ -1980,6 +2176,7 @@ export function useOpticsStore() {
             status: 0,
             hist: [Date.now()],
             tok: generateToken(10),
+            trackingPin: preservedOrNewPin,
             pickupDate: sanitizePickupDate(input.pickupDate),
             delivered: false,
           };
@@ -1992,9 +2189,10 @@ export function useOpticsStore() {
       });
 
       queueOrSyncUpsert(record);
+      void syncCustomersToTrackingPortal([record]);
       return { record, isNew };
     },
-    [customers, user, queueOrSyncUpsert]
+    [customers, user, queueOrSyncUpsert, syncCustomersToTrackingPortal]
   );
 
   const updateOrderStage = useCallback(
@@ -2004,26 +2202,33 @@ export function useOpticsStore() {
       const clampedStage = Math.max(0, Math.min(4, Math.trunc(nextStage)));
       const updated: CustomerRecord = {
         ...target,
+        trackingPin: sanitizeTrackingPin(target.trackingPin) || generateTrackingPin(),
         status: clampedStage,
         hist: advanceHist(target.hist, clampedStage, Date.now()),
       };
       setCustomers((prev) => prev.map((c) => (c.id === customerId ? updated : c)));
       queueOrSyncUpsert(updated);
+      void syncCustomersToTrackingPortal([updated]);
       return updated;
     },
-    [customers, queueOrSyncUpsert]
+    [customers, queueOrSyncUpsert, syncCustomersToTrackingPortal]
   );
 
   const markCustomerDelivered = useCallback(
     (customerId: string): CustomerRecord | null => {
       const target = customers.find((c) => c.id === customerId);
       if (!target) return null;
-      const updated = applyCustomerDeliverySettlement(target, Date.now());
+      const settled = applyCustomerDeliverySettlement(target, Date.now());
+      const updated: CustomerRecord = {
+        ...settled,
+        trackingPin: sanitizeTrackingPin(settled.trackingPin) || generateTrackingPin(),
+      };
       setCustomers((prev) => prev.map((c) => (c.id === customerId ? updated : c)));
       queueOrSyncUpsert(updated);
+      void syncCustomersToTrackingPortal([updated]);
       return updated;
     },
-    [customers, queueOrSyncUpsert]
+    [customers, queueOrSyncUpsert, syncCustomersToTrackingPortal]
   );
 
   const restoreCustomerOrder = useCallback(
@@ -2032,13 +2237,15 @@ export function useOpticsStore() {
       if (!target) return null;
       const updated: CustomerRecord = {
         ...target,
+        trackingPin: sanitizeTrackingPin(target.trackingPin) || generateTrackingPin(),
         delivered: false,
       };
       setCustomers((prev) => prev.map((c) => (c.id === customerId ? updated : c)));
       queueOrSyncUpsert(updated);
+      void syncCustomersToTrackingPortal([updated]);
       return updated;
     },
-    [customers, queueOrSyncUpsert]
+    [customers, queueOrSyncUpsert, syncCustomersToTrackingPortal]
   );
 
   const deleteCustomer = useCallback(
@@ -2062,15 +2269,22 @@ export function useOpticsStore() {
           },
         ]);
       }
+
+      void deleteCustomerFromTrackingPortal(target);
     },
-    [customers, user, commitDeleteToFirestore]
+    [customers, user, commitDeleteToFirestore, deleteCustomerFromTrackingPortal]
   );
 
   const importCustomers = useCallback(
     (rawArray: unknown[]): number => {
       const normalized = rawArray
         .map(normalizeCustomerRecord)
-        .filter((x): x is CustomerRecord => x !== null);
+        .filter((x): x is CustomerRecord => x !== null)
+        .map((rec) =>
+          sanitizeTrackingPin(rec.trackingPin)
+            ? rec
+            : { ...rec, trackingPin: generateTrackingPin() }
+        );
       if (normalized.length === 0) return 0;
 
       setCustomers((prev) => {
@@ -2085,9 +2299,10 @@ export function useOpticsStore() {
       for (const rec of normalized) {
         queueOrSyncUpsert(rec);
       }
+      void syncCustomersToTrackingPortal(normalized);
       return normalized.length;
     },
-    [queueOrSyncUpsert]
+    [queueOrSyncUpsert, syncCustomersToTrackingPortal]
   );
 
   const loadSampleData = useCallback(() => {
@@ -2117,6 +2332,11 @@ export function useOpticsStore() {
             DEFAULT_BIRTHDAY_WA_TEMPLATE
         ).slice(0, 600),
         publicBaseUrl: String(patch.publicBaseUrl ?? settings.publicBaseUrl).trim().slice(0, 200),
+        trackingPortalUrl: sanitizeTrackingPortalUrl(
+          patch.trackingPortalUrl !== undefined
+            ? patch.trackingPortalUrl
+            : settings.trackingPortalUrl
+        ),
         websiteUrl: sanitizeWebsiteUrl(patch.websiteUrl ?? settings.websiteUrl),
         autoTransferWebOrdersToWhatsApp:
           typeof patch.autoTransferWebOrdersToWhatsApp === 'boolean'
@@ -2138,6 +2358,7 @@ export function useOpticsStore() {
             feedbackWaTemplate: next.feedbackWaTemplate || DEFAULT_FEEDBACK_WA_TEMPLATE,
             birthdayWaTemplate: next.birthdayWaTemplate || DEFAULT_BIRTHDAY_WA_TEMPLATE,
             publicBaseUrl: next.publicBaseUrl,
+            trackingPortalUrl: next.trackingPortalUrl || '',
             websiteUrl: next.websiteUrl || '',
             autoTransferWebOrdersToWhatsApp: Boolean(next.autoTransferWebOrdersToWhatsApp),
             updatedAt: serverTimestamp(),
@@ -3383,6 +3604,7 @@ export function useOpticsStore() {
     orderFeedbacks,
     storefrontUser,
     storefrontSyncStatus,
+    trackingSyncStatus,
     settings,
     saveCustomer,
     updateOrderStage,
@@ -3391,6 +3613,7 @@ export function useOpticsStore() {
     deleteCustomer,
     importCustomers,
     loadSampleData,
+    syncAllTrackingOrders,
     savePriceItem,
     deletePriceItem,
     loadStarterPriceItems,

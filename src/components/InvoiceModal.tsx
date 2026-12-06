@@ -21,12 +21,13 @@ import {
 import {
   buildReceiptShareSummary,
   buildRepairTrackingUrl,
-  buildTrackingUrl,
   calculateRemaining,
   formatArabicDateTime,
   formatArabicPickupDate,
   formatEgyptianWhatsAppPhone,
+  resolveCustomerTrackingUrl,
 } from '../utils/optics';
+import { deriveTrackingCode, sanitizeTrackingPin } from '../utils/trackingSync';
 import {
   copyReceiptImageToClipboard,
   generateReceiptImageAsset,
@@ -70,8 +71,16 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
   const trackingUrl = repair
     ? buildRepairTrackingUrl(origin, pathname, repair.tok, settings.publicBaseUrl)
     : customer
-    ? buildTrackingUrl(origin, pathname, customer.tok, settings.publicBaseUrl)
+    ? resolveCustomerTrackingUrl({
+        origin,
+        pathname,
+        customer,
+        publicBaseUrl: settings.publicBaseUrl,
+        trackingPortalUrl: settings.trackingPortalUrl,
+      })
     : '';
+  const customerTrackingCode = customer ? deriveTrackingCode(customer) : '';
+  const customerTrackingPin = customer ? sanitizeTrackingPin(customer.trackingPin) : '';
 
   useEffect(() => {
     if (!activeRecord || !qrCanvasRef.current) return;
@@ -477,6 +486,12 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
               <div className="inline-block p-1.5 rounded-lg border border-slate-200 bg-white">
                 <canvas ref={qrCanvasRef} />
               </div>
+              {customer && customerTrackingCode && (
+                <p className="text-[11px] font-mono-num font-bold text-slate-900" dir="ltr">
+                  {customerTrackingCode}
+                  {customerTrackingPin ? `  |  PIN: ${customerTrackingPin}` : ''}
+                </p>
+              )}
               <p className="text-[11px] font-bold text-slate-800">
                 امسح الكود لمتابعة الحالة خطوة بخطوة
               </p>

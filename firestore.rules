@@ -59,7 +59,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'id', 'ownerId', 'date', 'name', 'phone', 'frame', 'lens',
           'framePrice', 'lensPrice', 'total', 'paid', 'photo', 'r', 'l',
-          'add', 'ipd', 'birthday', 'usageType', 'status', 'hist', 'tok', 'pickupDate', 'delivered',
+          'add', 'ipd', 'birthday', 'usageType', 'status', 'hist', 'tok', 'trackingPin', 'pickupDate', 'delivered',
           'createdAt', 'updatedAt'
         ])
         && data.id is string && data.id == customerId && data.id.size() <= 64 && isValidId(data.id)
@@ -83,6 +83,7 @@ service cloud.firestore {
         && data.status is int && data.status >= 0 && data.status <= 4
         && isValidHist(data.hist)
         && data.tok is string && data.tok.size() >= 8 && data.tok.size() <= 32 && isValidId(data.tok)
+        && (!('trackingPin' in data) || (data.trackingPin is string && data.trackingPin.size() <= 12 && (data.trackingPin == '' || data.trackingPin.matches('^[A-Za-z0-9]{4,12}$'))))
         && data.pickupDate is string && data.pickupDate.size() <= 20
         && (data.pickupDate == '' || data.pickupDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$'))
         && data.delivered is bool
@@ -130,7 +131,7 @@ service cloud.firestore {
           'ownerId', 'shopName', 'autoWhatsApp', 'waTemplate', 'publicBaseUrl', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'ownerId', 'shopName', 'autoWhatsApp', 'waTemplate', 'readyWaTemplate', 'feedbackWaTemplate', 'birthdayWaTemplate', 'publicBaseUrl', 'websiteUrl', 'autoTransferWebOrdersToWhatsApp', 'createdAt', 'updatedAt'
+          'ownerId', 'shopName', 'autoWhatsApp', 'waTemplate', 'readyWaTemplate', 'feedbackWaTemplate', 'birthdayWaTemplate', 'publicBaseUrl', 'trackingPortalUrl', 'websiteUrl', 'autoTransferWebOrdersToWhatsApp', 'createdAt', 'updatedAt'
         ])
         && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid && isValidId(data.ownerId)
         && data.shopName is string && data.shopName.size() >= 1 && data.shopName.size() <= 80
@@ -140,6 +141,7 @@ service cloud.firestore {
         && (!('feedbackWaTemplate' in data) || (data.feedbackWaTemplate is string && data.feedbackWaTemplate.size() <= 600))
         && (!('birthdayWaTemplate' in data) || (data.birthdayWaTemplate is string && data.birthdayWaTemplate.size() <= 600))
         && data.publicBaseUrl is string && data.publicBaseUrl.size() <= 200
+        && (!('trackingPortalUrl' in data) || (data.trackingPortalUrl is string && data.trackingPortalUrl.size() <= 200))
         && (!('websiteUrl' in data) || (data.websiteUrl is string && data.websiteUrl.size() <= 200))
         && (!('autoTransferWebOrdersToWhatsApp' in data) || data.autoTransferWebOrdersToWhatsApp is bool)
         && data.createdAt is timestamp
@@ -340,10 +342,11 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'frame', 'lens', 'framePrice', 'lensPrice', 'total', 'paid', 'photo', 'r', 'l', 'add', 'ipd', 'birthday', 'usageType', 'pickupDate', 'updatedAt'])
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'frame', 'lens', 'framePrice', 'lensPrice', 'total', 'paid', 'photo', 'r', 'l', 'add', 'ipd', 'birthday', 'usageType', 'pickupDate', 'trackingPin', 'updatedAt'])
           || incoming().diff(existing()).affectedKeys().hasOnly(['status', 'hist', 'updatedAt'])
           || incoming().diff(existing()).affectedKeys().hasOnly(['status', 'hist', 'delivered', 'paid', 'updatedAt'])
-          || incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'frame', 'lens', 'framePrice', 'lensPrice', 'total', 'paid', 'photo', 'r', 'l', 'add', 'ipd', 'birthday', 'usageType', 'pickupDate', 'status', 'hist', 'delivered', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['trackingPin', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'frame', 'lens', 'framePrice', 'lensPrice', 'total', 'paid', 'photo', 'r', 'l', 'add', 'ipd', 'birthday', 'usageType', 'pickupDate', 'trackingPin', 'status', 'hist', 'delivered', 'updatedAt'])
         );
 
       allow delete: if isSignedIn() && isVerified() && isValidId(customerId) && existing().ownerId == request.auth.uid;
@@ -401,7 +404,7 @@ service cloud.firestore {
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['shopName', 'autoWhatsApp', 'waTemplate', 'readyWaTemplate', 'feedbackWaTemplate', 'birthdayWaTemplate', 'publicBaseUrl', 'websiteUrl', 'autoTransferWebOrdersToWhatsApp', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['shopName', 'autoWhatsApp', 'waTemplate', 'readyWaTemplate', 'feedbackWaTemplate', 'birthdayWaTemplate', 'publicBaseUrl', 'trackingPortalUrl', 'websiteUrl', 'autoTransferWebOrdersToWhatsApp', 'updatedAt']);
 
       allow delete: if false;
     }

@@ -5,7 +5,13 @@ import path from 'node:path';
 import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import 'dotenv/config';
-import { getTrackingHealthStatus, verifyTrackingOrder } from './server/trackingService';
+import {
+  authorizeTrackingSyncRequest,
+  getTrackingHealthStatus,
+  removeTrackingOrder,
+  syncTrackingOrders,
+  verifyTrackingOrder,
+} from './server/trackingService';
 
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
@@ -408,6 +414,105 @@ async function startServer() {
     res.status(result.httpStatus).json(result.body);
   });
 
+  // Syncs sanitized tracking records into local/RTDB tracker store AND optionally relays to external Vercel portal URL
+  app.post('/api/track/relay-sync', async (req: Request, res: Response) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const authHeader = String(req.headers.authorization || '').trim();
+    const secretHeader = String(req.headers['x-mido-sync-secret'] || '').trim();
+    const authCheck = await authorizeTrackingSyncRequest({
+      syncSecretHeader: secretHeader,
+      authorizationHeader: authHeader,
+      allowDevFallback: !IS_PROD,
+    });
+
+    if (!authCheck.authorized) {
+      res.status(401).json({ ok: false, error: 'يلزم تسجيل الدخول بحساب المتجر لمزامنة طلبات التتبع.' });
+      return;
+    }
+
+    const action = body.action === 'delete' ? 'delete' : 'upsert';
+    const orderList = Array.isArray(body.orders)
+      ? body.orders
+      : 'order' in body && body.order
+        ? [body.order]
+        : [body];
+
+    const localResult =
+      action === 'delete'
+        ? await removeTrackingOrder(body.trackingCode)
+        : await syncTrackingOrders(orderList);
+
+    const rawPortalUrl = String(body.trackingPortalUrl || '').trim();
+    let remoteStatus: { attempted: boolean; ok: boolean; status?: number; error?: string } = {
+      attempted: false,
+      ok: false,
+    };
+
+    if (rawPortalUrl) {
+      try {
+        const parsedPortal = new URL(rawPortalUrl);
+        if (parsedPortal.protocol !== 'https:' || isDisallowedHost(parsedPortal.hostname)) {
+          remoteStatus = {
+            attempted: false,
+            ok: false,
+            error: 'رابط موقع التتبع يجب أن يكون HTTPS عاماً وصالحاً.',
+          };
+        } else {
+          const cleanPath =
+            parsedPortal.pathname === '/' ? '' : parsedPortal.pathname.replace(/\/+$/, '');
+          const endpoint = `${parsedPortal.origin}${cleanPath}/api/track/sync`;
+          const headers: Record<string, string> = {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          };
+          if (authHeader) {
+            headers.Authorization = authHeader;
+          }
+          const envSecret = String(process.env.MIDO_SYNC_SECRET || '').trim();
+          if (envSecret) {
+            headers['x-mido-sync-secret'] = envSecret;
+          }
+
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 8000);
+          try {
+            const upstream = await fetch(endpoint, {
+              method: action === 'delete' ? 'DELETE' : 'POST',
+              headers,
+              redirect: 'manual',
+              body: JSON.stringify(
+                action === 'delete'
+                  ? { action: 'delete', trackingCode: body.trackingCode }
+                  : { orders: orderList }
+              ),
+              signal: controller.signal,
+            });
+            remoteStatus = {
+              attempted: true,
+              ok: upstream.ok,
+              status: upstream.status,
+              ...(upstream.ok ? {} : { error: `Remote portal responded (${upstream.status})` }),
+            };
+          } finally {
+            clearTimeout(timer);
+          }
+        }
+      } catch (err) {
+        remoteStatus = {
+          attempted: true,
+          ok: false,
+          error: err instanceof Error ? err.message : 'Failed to reach remote tracking portal',
+        };
+      }
+    }
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(localResult.httpStatus).json({
+      ...localResult.body,
+      remote: remoteStatus,
+    });
+  });
+
   // Receives automatic checkout notifications from mido-web-site.vercel.app
   const handleWebhookOrder = (req: Request, res: Response) => {
     if (!verifyIncomingSecret(req)) {
@@ -721,6 +826,7 @@ async function startServer() {
     }
   });
 
+  let viteServer: { close: () => Promise<void> } | null = null;
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');
     const hmrDisabled = process.env.DISABLE_HMR === 'true';
@@ -732,6 +838,7 @@ async function startServer() {
       },
       appType: 'spa',
     });
+    viteServer = vite;
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
@@ -740,6 +847,30 @@ async function startServer() {
       res.sendFile(path.resolve(distDir, 'index.html'));
     });
   }
+
+  httpServer.on('error', (err: NodeJS.ErrnoException) => {
+    if (err.code === 'EADDRINUSE') {
+      console.error(`[server] Port ${PORT} is already in use.`);
+    } else {
+      console.error('[server] HTTP server error:', err);
+    }
+    process.exit(1);
+  });
+
+  const shutdown = async () => {
+    try {
+      if (viteServer) {
+        await viteServer.close();
+      }
+    } catch {
+      // ignore close errors
+    }
+    httpServer.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 1500).unref();
+  };
+
+  process.once('SIGINT', () => void shutdown());
+  process.once('SIGTERM', () => void shutdown());
 
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`[server] Mido Optics listening on http://0.0.0.0:${PORT}`);

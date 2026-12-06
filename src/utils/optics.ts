@@ -27,6 +27,12 @@ import {
   WebProduct,
   WebProductCategory,
 } from '../types/optics';
+import {
+  buildStandaloneTrackingUrl,
+  deriveTrackingCode,
+  sanitizeTrackingPin,
+  sanitizeTrackingPortalUrl,
+} from './trackingSync';
 
 export function clampNumber(value: unknown, min = 0, max = 10_000_000): number {
   const num = Number(value);
@@ -121,9 +127,49 @@ export function buildTrackingUrl(
   return `${cleanOrigin}${cleanPath}/#track-${tok}`;
 }
 
+export function resolveCustomerTrackingUrl(params: {
+  origin: string;
+  pathname: string;
+  customer: Pick<CustomerRecord, 'id' | 'tok'>;
+  publicBaseUrl?: string;
+  trackingPortalUrl?: string;
+}): string {
+  const cleanPortal = sanitizeTrackingPortalUrl(params.trackingPortalUrl);
+  if (cleanPortal) {
+    return buildStandaloneTrackingUrl(cleanPortal, deriveTrackingCode(params.customer));
+  }
+  return buildTrackingUrl(
+    params.origin,
+    params.pathname,
+    params.customer.tok,
+    params.publicBaseUrl
+  );
+}
+
+function appendStandaloneCredentialsIfMissing(params: {
+  rawTemplate: string;
+  renderedText: string;
+  trackingUrl: string;
+  trackingCode: string;
+  trackingPin: string;
+}): string {
+  const { rawTemplate, renderedText, trackingUrl, trackingCode, trackingPin } = params;
+  const usesStandalonePortal = trackingUrl.includes('?code=');
+  const templateExplicitlyHasTokens =
+    rawTemplate.includes('{code}') || rawTemplate.includes('{pin}');
+  if (!usesStandalonePortal || templateExplicitlyHasTokens || !trackingCode || !trackingPin) {
+    return renderedText;
+  }
+  return `${renderedText}\nكود التتبع: ${trackingCode} | رمز التحقق (PIN): ${trackingPin}`;
+}
+
 export function renderWhatsAppMessage(params: {
   template?: string;
-  customer: Pick<CustomerRecord, 'name' | 'frame' | 'lens' | 'total' | 'paid' | 'status'>;
+  customer: Pick<
+    CustomerRecord,
+    'name' | 'frame' | 'lens' | 'total' | 'paid' | 'status'
+  > &
+    Partial<Pick<CustomerRecord, 'id' | 'tok' | 'trackingPin'>>;
   trackingUrl: string;
   shopName?: string;
 }): string {
@@ -136,20 +182,37 @@ export function renderWhatsAppMessage(params: {
   const stageIndex = Math.max(0, Math.min(ORDER_STAGES.length - 1, customer.status || 0));
   const stageLabel = ORDER_STAGES[stageIndex];
   const remaining = calculateRemaining(customer.total, customer.paid);
+  const trackingCode =
+    customer.id || customer.tok
+      ? deriveTrackingCode({ id: customer.id || '', tok: customer.tok || '' })
+      : '';
+  const trackingPin = sanitizeTrackingPin(customer.trackingPin);
+  const rawTpl = template || DEFAULT_WA_TEMPLATE;
 
-  return (template || DEFAULT_WA_TEMPLATE)
+  const rendered = rawTpl
     .replaceAll('{name}', customer.name || 'عميلنا العزيز')
     .replaceAll('{status}', stageLabel)
     .replaceAll('{link}', trackingUrl)
+    .replaceAll('{code}', trackingCode)
+    .replaceAll('{pin}', trackingPin)
     .replaceAll('{frame}', customer.frame || 'الشمبر المختار')
     .replaceAll('{lens}', customer.lens || 'العدسات المختارة')
     .replaceAll('{rest}', String(remaining))
     .replaceAll('{shop}', shopName);
+
+  return appendStandaloneCredentialsIfMissing({
+    rawTemplate: rawTpl,
+    renderedText: rendered,
+    trackingUrl,
+    trackingCode,
+    trackingPin,
+  });
 }
 
 export function renderReadyPickupMessage(params: {
   template?: string;
-  customer: Pick<CustomerRecord, 'name' | 'frame' | 'lens' | 'total' | 'paid'>;
+  customer: Pick<CustomerRecord, 'name' | 'frame' | 'lens' | 'total' | 'paid'> &
+    Partial<Pick<CustomerRecord, 'id' | 'tok' | 'trackingPin'>>;
   trackingUrl: string;
   shopName?: string;
 }): string {
@@ -163,8 +226,16 @@ export function renderReadyPickupMessage(params: {
       : params.customer.total > 0
       ? '\nالمبلغ مسدد بالكامل (خالص).'
       : '';
+  const trackingCode =
+    params.customer.id || params.customer.tok
+      ? deriveTrackingCode({
+          id: params.customer.id || '',
+          tok: params.customer.tok || '',
+        })
+      : '';
+  const trackingPin = sanitizeTrackingPin(params.customer.trackingPin);
   const tpl = (params.template || '').trim() || DEFAULT_READY_WA_TEMPLATE;
-  return tpl
+  const rendered = tpl
     .replaceAll('{name}', params.customer.name || 'عميلنا العزيز')
     .replaceAll('{shop}', shop)
     .replaceAll('{details}', detailsLine)
@@ -172,7 +243,17 @@ export function renderReadyPickupMessage(params: {
     .replaceAll('{frame}', params.customer.frame || 'الشمبر المختار')
     .replaceAll('{lens}', params.customer.lens || 'العدسات المختارة')
     .replaceAll('{rest}', String(remaining))
+    .replaceAll('{code}', trackingCode)
+    .replaceAll('{pin}', trackingPin)
     .replaceAll('{link}', params.trackingUrl);
+
+  return appendStandaloneCredentialsIfMissing({
+    rawTemplate: tpl,
+    renderedText: rendered,
+    trackingUrl: params.trackingUrl,
+    trackingCode,
+    trackingPin,
+  });
 }
 
 export function buildSmsUrl(phone: string, message: string): string {
@@ -185,7 +266,8 @@ export function buildStageWhatsAppDispatch(params: {
   customer: Pick<
     CustomerRecord,
     'name' | 'phone' | 'frame' | 'lens' | 'total' | 'paid' | 'status'
-  >;
+  > &
+    Partial<Pick<CustomerRecord, 'id' | 'tok' | 'trackingPin'>>;
   trackingUrl: string;
   template?: string;
   readyTemplate?: string;
@@ -227,7 +309,11 @@ export function buildStageWhatsAppDispatch(params: {
 }
 
 export function buildWhatsAppUrl(params: {
-  customer: Pick<CustomerRecord, 'name' | 'phone' | 'frame' | 'lens' | 'total' | 'paid' | 'status'>;
+  customer: Pick<
+    CustomerRecord,
+    'name' | 'phone' | 'frame' | 'lens' | 'total' | 'paid' | 'status'
+  > &
+    Partial<Pick<CustomerRecord, 'id' | 'tok' | 'trackingPin'>>;
   trackingUrl: string;
   template?: string;
   readyTemplate?: string;
@@ -552,6 +638,9 @@ export function normalizeCustomerRecord(raw: unknown): CustomerRecord | null {
     status: statusNum,
     hist,
     tok: sanitizeToken(obj.tok),
+    ...(sanitizeTrackingPin(obj.trackingPin)
+      ? { trackingPin: sanitizeTrackingPin(obj.trackingPin) }
+      : {}),
     pickupDate: sanitizePickupDate(obj.pickupDate),
     delivered: Boolean(obj.delivered),
   };
@@ -1312,6 +1401,8 @@ export function buildReceiptShareSummary(params: {
     const invoiceNumber = `INV-${customer.id.slice(-8).toUpperCase()}`;
     const rest = calculateRemaining(customer.total, customer.paid);
     const details = [customer.frame, customer.lens].filter(Boolean).join(' · ');
+    const trackingCode = deriveTrackingCode(customer);
+    const trackingPin = sanitizeTrackingPin(customer.trackingPin);
     return [
       `فاتورة من ${shopName} (${invoiceNumber})`,
       `العميل: ${customer.name}`,
@@ -1320,6 +1411,7 @@ export function buildReceiptShareSummary(params: {
       `الإجمالي: ${customer.total} جنيه | المدفوع: ${customer.paid} جنيه | المتبقي: ${
         rest > 0 ? `${rest} جنيه` : 'خالص'
       }`,
+      trackingPin ? `كود التتبع: ${trackingCode} | رمز التحقق (PIN): ${trackingPin}` : '',
       `متابعة الطلب: ${trackingUrl}`,
     ]
       .filter(Boolean)
