@@ -5,6 +5,7 @@ import path from 'node:path';
 import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import 'dotenv/config';
+import { getTrackingHealthStatus, verifyTrackingOrder } from './server/trackingService';
 
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
@@ -386,6 +387,25 @@ async function startServer() {
       webhookSecretConfigured: Boolean(String(process.env.MIDO_SYNC_SECRET || '').trim()),
       pendingWebhookOrders: webhookOrders.length,
     });
+  });
+
+  app.get('/api/track/health', (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(getTrackingHealthStatus());
+  });
+
+  app.post('/api/track/verify', async (req: Request, res: Response) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const result = await verifyTrackingOrder({
+      trackingCode: body.trackingCode,
+      pin: body.pin,
+      clientIp: req.ip || req.socket.remoteAddress || 'unknown',
+    });
+    res.setHeader('Cache-Control', 'no-store');
+    if (!result.body.ok && 'retryAfterSeconds' in result.body && result.body.retryAfterSeconds) {
+      res.setHeader('Retry-After', String(result.body.retryAfterSeconds));
+    }
+    res.status(result.httpStatus).json(result.body);
   });
 
   // Receives automatic checkout notifications from mido-web-site.vercel.app
