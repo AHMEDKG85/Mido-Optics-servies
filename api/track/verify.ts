@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { verifyTrackingOrder } from '../../server/trackingService';
+import { verifyTrackingOrder } from '../../server/trackingService.js';
 
 type VercelLikeRequest = IncomingMessage & {
   body?: unknown;

@@ -156,11 +156,11 @@ function appendStandaloneCredentialsIfMissing(params: {
   const { rawTemplate, renderedText, trackingUrl, trackingCode, trackingPin } = params;
   const usesStandalonePortal = trackingUrl.includes('?code=');
   const templateExplicitlyHasTokens =
-    rawTemplate.includes('{code}') || rawTemplate.includes('{pin}');
+    rawTemplate.includes('{code}') && rawTemplate.includes('{pin}');
   if (!usesStandalonePortal || templateExplicitlyHasTokens || !trackingCode || !trackingPin) {
     return renderedText;
   }
-  return `${renderedText}\nكود التتبع: ${trackingCode} | رمز التحقق (PIN): ${trackingPin}`;
+  return `${renderedText}\nرمز التتبع: ${trackingCode} | كلمة المرور (PIN): ${trackingPin}`;
 }
 
 export function renderWhatsAppMessage(params: {
@@ -1411,7 +1411,9 @@ export function buildReceiptShareSummary(params: {
       `الإجمالي: ${customer.total} جنيه | المدفوع: ${customer.paid} جنيه | المتبقي: ${
         rest > 0 ? `${rest} جنيه` : 'خالص'
       }`,
-      trackingPin ? `كود التتبع: ${trackingCode} | رمز التحقق (PIN): ${trackingPin}` : '',
+      trackingPin
+        ? `رمز التتبع: ${trackingCode} | كلمة المرور (PIN): ${trackingPin}`
+        : `رمز التتبع: ${trackingCode}`,
       `متابعة الطلب: ${trackingUrl}`,
     ]
       .filter(Boolean)

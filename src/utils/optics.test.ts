@@ -1291,15 +1291,18 @@ test('resolveCustomerTrackingUrl, {code}/{pin} interpolation, and trackingPin no
   assert.ok(invalidPinCustomer);
   assert.equal(invalidPinCustomer.trackingPin, undefined);
 
-  // When trackingPortalUrl is set, resolves standalone ?code=MDO-... URL
+  // When trackingPortalUrl is set, resolves standalone ?code=MDO-XXXX URL
   const standaloneUrl = resolveCustomerTrackingUrl({
     origin: 'https://mido-optics.web.app',
     pathname: '/',
     customer,
     publicBaseUrl: 'https://custom-store.web.app',
-    trackingPortalUrl: 'https://mido-optics-tracking.vercel.app/',
+    trackingPortalUrl: 'https://mido-optics-servies-czf492mtx-ahmed-b7cd.vercel.app/',
   });
-  assert.equal(standaloneUrl, 'https://mido-optics-tracking.vercel.app/?code=MDO-AB12CD34');
+  assert.equal(
+    standaloneUrl,
+    'https://mido-optics-servies-czf492mtx-ahmed-b7cd.vercel.app/?code=MDO-AB12'
+  );
 
   // When trackingPortalUrl is unset, falls back cleanly to #track-<tok>
   const fallbackUrl = resolveCustomerTrackingUrl({
@@ -1318,8 +1321,8 @@ test('resolveCustomerTrackingUrl, {code}/{pin} interpolation, and trackingPin no
     trackingUrl: standaloneUrl,
     shopName: 'Mido Optics',
   });
-  assert.match(autoAppendedMsg, /MDO-AB12CD34/);
-  assert.match(autoAppendedMsg, /4829/);
+  assert.match(autoAppendedMsg, /رمز التتبع: MDO-AB12/);
+  assert.match(autoAppendedMsg, /كلمة المرور \(PIN\): 4829/);
 
   // Explicit {code} and {pin} tokens replace cleanly without duplicate appended line
   const explicitMsg = renderReadyPickupMessage({
@@ -1330,8 +1333,21 @@ test('resolveCustomerTrackingUrl, {code}/{pin} interpolation, and trackingPin no
   });
   assert.equal(
     explicitMsg,
-    'يا رامي نبيل جاهزة! الكود MDO-AB12CD34 والبن 4829: https://mido-optics-tracking.vercel.app/?code=MDO-AB12CD34'
+    'يا رامي نبيل جاهزة! الكود MDO-AB12 والبن 4829: https://mido-optics-servies-czf492mtx-ahmed-b7cd.vercel.app/?code=MDO-AB12'
   );
+
+  // Default templates include frame, lens, remaining balance, short code, password, and portal link
+  const defaultMsg = renderWhatsAppMessage({
+    customer,
+    trackingUrl: standaloneUrl,
+    shopName: 'Mido Optics',
+  });
+  assert.match(defaultMsg, /Ray-Ban Clubmaster/);
+  assert.match(defaultMsg, /Blue Cut 1\.61/);
+  assert.match(defaultMsg, /1000/);
+  assert.match(defaultMsg, /MDO-AB12/);
+  assert.match(defaultMsg, /4829/);
+  assert.equal(defaultMsg.split('4829').length - 1, 1);
 
   // Receipt share summary also carries code + PIN when present
   const summary = buildReceiptShareSummary({
@@ -1339,8 +1355,8 @@ test('resolveCustomerTrackingUrl, {code}/{pin} interpolation, and trackingPin no
     shopName: 'Mido Optics',
     trackingUrl: standaloneUrl,
   });
-  assert.match(summary, /كود التتبع: MDO-AB12CD34/);
-  assert.match(summary, /PIN\): 4829/);
+  assert.match(summary, /رمز التتبع: MDO-AB12/);
+  assert.match(summary, /كلمة المرور \(PIN\): 4829/);
 });
 
 

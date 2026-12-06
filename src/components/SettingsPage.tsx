@@ -177,7 +177,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     birthdayWaTemplate: settings.birthdayWaTemplate || DEFAULT_BIRTHDAY_WA_TEMPLATE,
   });
   const [trackingPortalInput, setTrackingPortalInput] = useState(
-    settings.trackingPortalUrl || ''
+    settings.trackingPortalUrl || DEFAULT_SUGGESTED_TRACKING_PORTAL_URL
   );
   const [saving, setSaving] = useState(false);
   const [syncingPortal, setSyncingPortal] = useState(false);
@@ -189,7 +189,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       feedbackWaTemplate: settings.feedbackWaTemplate || DEFAULT_FEEDBACK_WA_TEMPLATE,
       birthdayWaTemplate: settings.birthdayWaTemplate || DEFAULT_BIRTHDAY_WA_TEMPLATE,
     });
-    setTrackingPortalInput(settings.trackingPortalUrl || '');
+    setTrackingPortalInput(
+      settings.trackingPortalUrl || DEFAULT_SUGGESTED_TRACKING_PORTAL_URL
+    );
   }, [settings]);
 
   const origin = typeof window !== 'undefined' ? window.location.origin : 'https://mido-optics.web.app';
@@ -347,9 +349,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 <span>ربط موقع تتبع الطلبات المستقل (MIDO OPTICS Tracking)</span>
               </h2>
               <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 leading-relaxed">
-                عند إضافة رابط موقع التتبع المستقل (Vercel) ومزامنة الطلبات، يتم توليد كود تتبع{' '}
-                <span dir="ltr" className="font-mono-num font-bold">MDO-XXXXXXXX</span> ورمز تحقق{' '}
-                <span dir="ltr" className="font-mono-num font-bold">PIN</span> من 4 أرقام لكل عميل، وتُرسل في رسائل الواتساب والفاتورة تلقائياً دون مشاركة بيانات العميل الخاصة.
+                عند إضافة عميل أو تحديث طلبه، يتم تلقائياً توليد رمز تتبع قصير{' '}
+                <span dir="ltr" className="font-mono-num font-bold">MDO-XXXX</span> وكلمة مرور{' '}
+                <span dir="ltr" className="font-mono-num font-bold">PIN</span> من 4 أرقام وإرسالهما في رسائل الواتساب والفاتورة دون مشاركة بيانات العميل الخاصة.
               </p>
             </div>
             {cleanedDraftPortalUrl && (

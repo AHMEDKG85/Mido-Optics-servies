@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { getTrackingHealthStatus } from '../../server/trackingService';
+import { getTrackingHealthStatus } from '../../server/trackingService.js';
 
 export default async function handler(
   req: IncomingMessage,

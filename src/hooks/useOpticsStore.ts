@@ -38,6 +38,8 @@ import {
   DEFAULT_READY_WA_TEMPLATE,
   DEFAULT_WA_TEMPLATE,
   FirestoreConnectionCheck,
+  LEGACY_DEFAULT_READY_WA_TEMPLATE,
+  LEGACY_DEFAULT_WA_TEMPLATE,
   OrderFeedbackInput,
   OrderFeedbackRecord,
   PendingPriceSyncOp,
@@ -102,9 +104,11 @@ import {
 } from '../utils/optics';
 import {
   buildTrackingSyncPayload,
+  DEFAULT_SUGGESTED_TRACKING_PORTAL_URL,
   deriveTrackingCode,
   generateTrackingPin,
   hashPinSha256Salted,
+  resolveEffectiveTrackingPortalUrl,
   sanitizeTrackingPin,
   sanitizeTrackingPortalUrl,
 } from '../utils/trackingSync';
@@ -176,6 +180,34 @@ function writeLastSyncAt(ts: number | null): void {
   }
 }
 
+function resolveUpgradedWaTemplate(raw: unknown): string {
+  const val = String(raw || '').trim();
+  if (!val || val === LEGACY_DEFAULT_WA_TEMPLATE) {
+    return DEFAULT_WA_TEMPLATE;
+  }
+  return val.slice(0, 600);
+}
+
+function resolveUpgradedReadyWaTemplate(raw: unknown): string {
+  const val = String(raw || '').trim();
+  if (!val || val === LEGACY_DEFAULT_READY_WA_TEMPLATE) {
+    return DEFAULT_READY_WA_TEMPLATE;
+  }
+  return val.slice(0, 600);
+}
+
+function generateUniqueTrackingToken(existing: CustomerRecord[]): string {
+  const usedShortCodes = new Set(existing.map((c) => deriveTrackingCode(c)));
+  for (let i = 0; i < 20; i += 1) {
+    const candidate = generateToken(10);
+    const shortCode = deriveTrackingCode({ id: '', tok: candidate });
+    if (!usedShortCodes.has(shortCode)) {
+      return candidate;
+    }
+  }
+  return generateToken(10);
+}
+
 const DEFAULT_SETTINGS: ShopSettings = {
   shopName: 'Mido Optics',
   autoWhatsApp: true,
@@ -184,7 +216,7 @@ const DEFAULT_SETTINGS: ShopSettings = {
   feedbackWaTemplate: DEFAULT_FEEDBACK_WA_TEMPLATE,
   birthdayWaTemplate: DEFAULT_BIRTHDAY_WA_TEMPLATE,
   publicBaseUrl: '',
-  trackingPortalUrl: '',
+  trackingPortalUrl: DEFAULT_SUGGESTED_TRACKING_PORTAL_URL,
   websiteUrl: DEFAULT_STOREFRONT_WEBSITE_URL,
   autoTransferWebOrdersToWhatsApp: true,
 };
@@ -242,10 +274,8 @@ function readLocalSettings(): ShopSettings {
     return {
       shopName: String(parsed.shopName || 'Mido Optics').slice(0, 80),
       autoWhatsApp: typeof parsed.autoWhatsApp === 'boolean' ? parsed.autoWhatsApp : true,
-      waTemplate: String(parsed.waTemplate || DEFAULT_WA_TEMPLATE).slice(0, 600),
-      readyWaTemplate: String(
-        parsed.readyWaTemplate || DEFAULT_READY_WA_TEMPLATE
-      ).slice(0, 600),
+      waTemplate: resolveUpgradedWaTemplate(parsed.waTemplate),
+      readyWaTemplate: resolveUpgradedReadyWaTemplate(parsed.readyWaTemplate),
       feedbackWaTemplate: String(
         parsed.feedbackWaTemplate || DEFAULT_FEEDBACK_WA_TEMPLATE
       ).slice(0, 600),
@@ -253,7 +283,7 @@ function readLocalSettings(): ShopSettings {
         parsed.birthdayWaTemplate || DEFAULT_BIRTHDAY_WA_TEMPLATE
       ).slice(0, 600),
       publicBaseUrl: String(parsed.publicBaseUrl || '').trim().slice(0, 200),
-      trackingPortalUrl: sanitizeTrackingPortalUrl(parsed.trackingPortalUrl),
+      trackingPortalUrl: resolveEffectiveTrackingPortalUrl(parsed.trackingPortalUrl),
       websiteUrl: savedUrl || DEFAULT_STOREFRONT_WEBSITE_URL,
       autoTransferWebOrdersToWhatsApp:
         typeof parsed.autoTransferWebOrdersToWhatsApp === 'boolean'
@@ -1496,10 +1526,8 @@ export function useOpticsStore() {
           setSettings({
             shopName: String(d.shopName || 'Mido Optics').slice(0, 80),
             autoWhatsApp: typeof d.autoWhatsApp === 'boolean' ? d.autoWhatsApp : true,
-            waTemplate: String(d.waTemplate || DEFAULT_WA_TEMPLATE).slice(0, 600),
-            readyWaTemplate: String(
-              d.readyWaTemplate || DEFAULT_READY_WA_TEMPLATE
-            ).slice(0, 600),
+            waTemplate: resolveUpgradedWaTemplate(d.waTemplate),
+            readyWaTemplate: resolveUpgradedReadyWaTemplate(d.readyWaTemplate),
             feedbackWaTemplate: String(
               d.feedbackWaTemplate || DEFAULT_FEEDBACK_WA_TEMPLATE
             ).slice(0, 600),
@@ -1507,7 +1535,7 @@ export function useOpticsStore() {
               d.birthdayWaTemplate || DEFAULT_BIRTHDAY_WA_TEMPLATE
             ).slice(0, 600),
             publicBaseUrl: String(d.publicBaseUrl || '').trim().slice(0, 200),
-            trackingPortalUrl: sanitizeTrackingPortalUrl(d.trackingPortalUrl),
+            trackingPortalUrl: resolveEffectiveTrackingPortalUrl(d.trackingPortalUrl),
             websiteUrl: savedUrl || DEFAULT_STOREFRONT_WEBSITE_URL,
             autoTransferWebOrdersToWhatsApp:
               typeof d.autoTransferWebOrdersToWhatsApp === 'boolean'
@@ -2175,7 +2203,7 @@ export function useOpticsStore() {
             usageType: normalizeUsageType(input.usageType),
             status: 0,
             hist: [Date.now()],
-            tok: generateToken(10),
+            tok: generateUniqueTrackingToken(customers),
             trackingPin: preservedOrNewPin,
             pickupDate: sanitizePickupDate(input.pickupDate),
             delivered: false,
@@ -2332,7 +2360,7 @@ export function useOpticsStore() {
             DEFAULT_BIRTHDAY_WA_TEMPLATE
         ).slice(0, 600),
         publicBaseUrl: String(patch.publicBaseUrl ?? settings.publicBaseUrl).trim().slice(0, 200),
-        trackingPortalUrl: sanitizeTrackingPortalUrl(
+        trackingPortalUrl: resolveEffectiveTrackingPortalUrl(
           patch.trackingPortalUrl !== undefined
             ? patch.trackingPortalUrl
             : settings.trackingPortalUrl

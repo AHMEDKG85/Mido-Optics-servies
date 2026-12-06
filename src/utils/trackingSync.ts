@@ -1,8 +1,11 @@
 import { CustomerRecord, USAGE_TYPE_LABELS } from '../types/optics';
 import type { OrderStepKey } from '../tracking/types';
 
-export const DEFAULT_SUGGESTED_TRACKING_PORTAL_URL =
+export const LEGACY_PLACEHOLDER_TRACKING_PORTAL_URL =
   'https://mido-optics-tracking.vercel.app';
+
+export const DEFAULT_SUGGESTED_TRACKING_PORTAL_URL =
+  'https://mido-optics-servies-czf492mtx-ahmed-b7cd.vercel.app';
 
 const ORDERED_STEP_KEYS: Array<Exclude<OrderStepKey, 'delivered'>> = [
   'received',
@@ -56,6 +59,14 @@ export function sanitizeTrackingPortalUrl(raw: unknown): string {
   }
 }
 
+export function resolveEffectiveTrackingPortalUrl(raw: unknown): string {
+  const cleaned = sanitizeTrackingPortalUrl(raw);
+  if (!cleaned || cleaned === LEGACY_PLACEHOLDER_TRACKING_PORTAL_URL) {
+    return DEFAULT_SUGGESTED_TRACKING_PORTAL_URL;
+  }
+  return cleaned;
+}
+
 export function deriveTrackingCode(
   customer: Pick<CustomerRecord, 'id' | 'tok'>
 ): string {
@@ -63,12 +74,12 @@ export function deriveTrackingCode(
     .toUpperCase()
     .replace(/[^A-Z0-9]/g, '');
   if (fromTok.length >= 4) {
-    return `MDO-${fromTok.slice(0, 8)}`;
+    return `MDO-${fromTok.slice(0, 4)}`;
   }
   const fromId = String(customer.id || '')
     .toUpperCase()
     .replace(/[^A-Z0-9]/g, '');
-  const suffix = (fromId || 'ORDER').slice(-8).padStart(4, '0');
+  const suffix = (fromId || 'ORDER').slice(-4).padStart(4, '0');
   return `MDO-${suffix}`;
 }
 

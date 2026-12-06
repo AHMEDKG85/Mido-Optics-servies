@@ -3,9 +3,12 @@ import assert from 'node:assert/strict';
 import {
   buildStandaloneTrackingUrl,
   buildTrackingSyncPayload,
+  DEFAULT_SUGGESTED_TRACKING_PORTAL_URL,
   deriveTrackingCode,
   generateTrackingPin,
   hashPinSha256Salted,
+  LEGACY_PLACEHOLDER_TRACKING_PORTAL_URL,
+  resolveEffectiveTrackingPortalUrl,
   sanitizeTrackingPin,
   sanitizeTrackingPortalUrl,
 } from './trackingSync';
@@ -34,15 +37,15 @@ const SAMPLE_CUSTOMER: CustomerRecord = {
   delivered: false,
 };
 
-test('deriveTrackingCode produces consistent uppercase MDO-XXXXXXXX code', () => {
-  assert.equal(deriveTrackingCode(SAMPLE_CUSTOMER), 'MDO-K8M9N2P4');
-  assert.equal(deriveTrackingCode({ id: 'c_1234', tok: 'ab-c_12' }), 'MDO-ABC12');
+test('deriveTrackingCode produces consistent short uppercase MDO-XXXX code', () => {
+  assert.equal(deriveTrackingCode(SAMPLE_CUSTOMER), 'MDO-K8M9');
+  assert.equal(deriveTrackingCode({ id: 'c_1234', tok: 'ab-c_12' }), 'MDO-ABC1');
 });
 
-test('sanitizeTrackingPortalUrl accepts valid https and rejects unsafe schemes', () => {
+test('sanitizeTrackingPortalUrl and resolveEffectiveTrackingPortalUrl accept valid https and upgrade legacy URL', () => {
   assert.equal(
-    sanitizeTrackingPortalUrl('https://mido-optics-tracking.vercel.app/'),
-    'https://mido-optics-tracking.vercel.app'
+    sanitizeTrackingPortalUrl('https://mido-optics-servies-czf492mtx-ahmed-b7cd.vercel.app/'),
+    'https://mido-optics-servies-czf492mtx-ahmed-b7cd.vercel.app'
   );
   assert.equal(
     sanitizeTrackingPortalUrl('http://localhost:5173/track/'),
@@ -50,6 +53,16 @@ test('sanitizeTrackingPortalUrl accepts valid https and rejects unsafe schemes',
   );
   assert.equal(sanitizeTrackingPortalUrl('javascript:alert(1)'), '');
   assert.equal(sanitizeTrackingPortalUrl('http://192.168.1.10'), '');
+
+  assert.equal(resolveEffectiveTrackingPortalUrl(''), DEFAULT_SUGGESTED_TRACKING_PORTAL_URL);
+  assert.equal(
+    resolveEffectiveTrackingPortalUrl(LEGACY_PLACEHOLDER_TRACKING_PORTAL_URL),
+    DEFAULT_SUGGESTED_TRACKING_PORTAL_URL
+  );
+  assert.equal(
+    resolveEffectiveTrackingPortalUrl('https://custom-portal.vercel.app/'),
+    'https://custom-portal.vercel.app'
+  );
 });
 
 test('generateTrackingPin produces 4-digit PIN and hashPinSha256Salted formats correctly', async () => {
@@ -64,10 +77,13 @@ test('generateTrackingPin produces 4-digit PIN and hashPinSha256Salted formats c
 
 test('buildStandaloneTrackingUrl attaches ?code query cleanly', () => {
   assert.equal(
-    buildStandaloneTrackingUrl('https://mido-optics-tracking.vercel.app/', 'MDO-K8M9N2P4'),
-    'https://mido-optics-tracking.vercel.app/?code=MDO-K8M9N2P4'
+    buildStandaloneTrackingUrl(
+      'https://mido-optics-servies-czf492mtx-ahmed-b7cd.vercel.app/',
+      'MDO-K8M9'
+    ),
+    'https://mido-optics-servies-czf492mtx-ahmed-b7cd.vercel.app/?code=MDO-K8M9'
   );
-  assert.equal(buildStandaloneTrackingUrl('', 'MDO-K8M9N2P4'), '');
+  assert.equal(buildStandaloneTrackingUrl('', 'MDO-K8M9'), '');
 });
 
 test('buildTrackingSyncPayload omits customer PII (phone, name, pricing, Rx)', () => {
@@ -77,7 +93,7 @@ test('buildTrackingSyncPayload omits customer PII (phone, name, pricing, Rx)', (
     pinHash: 'sha256$001122$abcdef',
   });
   const json = JSON.stringify(payload);
-  assert.equal(payload.trackingCode, 'MDO-K8M9N2P4');
+  assert.equal(payload.trackingCode, 'MDO-K8M9');
   assert.equal(payload.status, 'lenses_arrived');
   assert.equal(payload.statusIndex, 2);
   assert.equal(payload.expectedPickupDate, '2026-12-09');

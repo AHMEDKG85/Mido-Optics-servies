@@ -327,7 +327,7 @@ export const OrdersWhatsAppPage: React.FC<OrdersWhatsAppPageProps> = ({
           )}
           {!isCloudSignedIn && (
             <p className="text-xs font-semibold text-amber-800 dark:text-amber-300 bg-amber-100/80 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-800 rounded-xl px-3 py-2">
-              تنبيه: الحساب غير مربوط بـ Google حالياً، لذلك لن تظهر تفاصيل الطلب عند العميل على جهازه حتى تقوم بربط الحساب من الشريط العلوي ليتم رفعه للسحابة.
+              تنبيه: لم يتم ربط حساب Google حالياً، لذلك يرجى ربط الحساب من الشريط العلوي حتى تُرفع حالة الطلب تلقائياً إلى موقع التتبع ويتمكن العميل من الدخول بالرمز وكلمة المرور (PIN).
             </p>
           )}
           <div className="flex flex-wrap items-center gap-2">

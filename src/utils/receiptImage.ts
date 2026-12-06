@@ -238,8 +238,56 @@ export async function renderThermalReceiptCanvas(params: {
   y += 20;
   drawDashedLine(y);
 
-  // QR + Footer
-  y += 18;
+  // QR + Tracking Credentials + Footer
+  if (customer) {
+    const trackingCode = deriveTrackingCode(customer);
+    const trackingPin = sanitizeTrackingPin(customer.trackingPin);
+    if (trackingCode) {
+      y += 14;
+      const boxH = trackingPin ? (isCompact ? 62 : 70) : isCompact ? 38 : 44;
+      ctx.save();
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillRect(pad, y, innerW, boxH);
+      ctx.strokeStyle = '#64748b';
+      ctx.lineWidth = 1.25;
+      ctx.setLineDash([5, 4]);
+      ctx.strokeRect(pad, y, innerW, boxH);
+      ctx.restore();
+
+      const row1Y = y + (isCompact ? 24 : 28);
+      ctx.direction = 'rtl';
+      ctx.textAlign = 'right';
+      ctx.fillStyle = '#334155';
+      ctx.font = `600 ${isCompact ? 14 : 16}px "Cairo", "Segoe UI", Tahoma, sans-serif`;
+      ctx.fillText('رمز التتبع:', width - pad - 10, row1Y);
+
+      ctx.direction = 'ltr';
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#0f172a';
+      ctx.font = `bold ${isCompact ? 15 : 18}px monospace`;
+      ctx.fillText(trackingCode, pad + 10, row1Y);
+
+      if (trackingPin) {
+        const row2Y = y + (isCompact ? 50 : 57);
+        ctx.direction = 'rtl';
+        ctx.textAlign = 'right';
+        ctx.fillStyle = '#334155';
+        ctx.font = `600 ${isCompact ? 14 : 16}px "Cairo", "Segoe UI", Tahoma, sans-serif`;
+        ctx.fillText('كلمة المرور (PIN):', width - pad - 10, row2Y);
+
+        ctx.direction = 'ltr';
+        ctx.textAlign = 'left';
+        ctx.fillStyle = '#0f172a';
+        ctx.font = `bold ${isCompact ? 15 : 18}px monospace`;
+        ctx.fillText(trackingPin, pad + 10, row2Y);
+      }
+
+      y += boxH + 14;
+    }
+  } else {
+    y += 18;
+  }
+
   const qrSize = isCompact ? 116 : 148;
   const qrToDraw = params.qrCanvas || (await createQrCanvasForUrl(trackingUrl, qrSize));
   if (qrToDraw) {
@@ -249,28 +297,11 @@ export async function renderThermalReceiptCanvas(params: {
     y += 24;
   }
 
-  if (customer) {
-    const trackingCode = deriveTrackingCode(customer);
-    const trackingPin = sanitizeTrackingPin(customer.trackingPin);
-    if (trackingCode) {
-      ctx.direction = 'ltr';
-      ctx.textAlign = 'center';
-      ctx.fillStyle = '#0f172a';
-      ctx.font = `bold ${isCompact ? 13 : 16}px monospace`;
-      ctx.fillText(
-        trackingPin ? `${trackingCode}  |  PIN: ${trackingPin}` : trackingCode,
-        width / 2,
-        y
-      );
-      y += 22;
-    }
-  }
-
   ctx.direction = 'rtl';
   ctx.textAlign = 'center';
   ctx.fillStyle = '#000000';
   ctx.font = `bold ${isCompact ? 15 : 18}px "Cairo", "Segoe UI", Tahoma, sans-serif`;
-  ctx.fillText('امسح الكود لمتابعة الحالة خطوة بخطوة', width / 2, y);
+  ctx.fillText('امسح الكود أو أدخل الرمز وكلمة المرور للمتابعة', width / 2, y);
   y += 24;
   ctx.fillStyle = '#334155';
   ctx.font = `600 ${isCompact ? 13 : 16}px "Cairo", "Segoe UI", Tahoma, sans-serif`;

@@ -482,18 +482,33 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
             </div>
 
             {/* Thermal QR & Footer */}
-            <footer className="text-center space-y-2 pt-1">
+            <footer className="text-center space-y-2.5 pt-1">
+              {customer && customerTrackingCode && (
+                <div className="rounded-lg border border-dashed border-slate-400 bg-slate-50 px-2.5 py-2 space-y-1 text-center">
+                  <p className="text-[10px] font-bold text-slate-600">
+                    بيانات متابعة الطلب أونلاين
+                  </p>
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="text-slate-600 font-semibold">رمز التتبع:</span>
+                    <span className="font-mono-num font-extrabold text-slate-900" dir="ltr">
+                      {customerTrackingCode}
+                    </span>
+                  </div>
+                  {customerTrackingPin && (
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="text-slate-600 font-semibold">كلمة المرور (PIN):</span>
+                      <span className="font-mono-num font-extrabold text-slate-900" dir="ltr">
+                        {customerTrackingPin}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              )}
               <div className="inline-block p-1.5 rounded-lg border border-slate-200 bg-white">
                 <canvas ref={qrCanvasRef} />
               </div>
-              {customer && customerTrackingCode && (
-                <p className="text-[11px] font-mono-num font-bold text-slate-900" dir="ltr">
-                  {customerTrackingCode}
-                  {customerTrackingPin ? `  |  PIN: ${customerTrackingPin}` : ''}
-                </p>
-              )}
               <p className="text-[11px] font-bold text-slate-800">
-                امسح الكود لمتابعة الحالة خطوة بخطوة
+                امسح الكود أو أدخل الرمز وكلمة المرور لمتابعة الحالة
               </p>
               <p className="text-[11px] text-slate-500">شكراً لتعاملكم مع {shopName}</p>
             </footer>

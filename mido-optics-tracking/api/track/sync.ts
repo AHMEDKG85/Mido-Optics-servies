@@ -3,7 +3,7 @@ import {
   authorizeTrackingSyncRequest,
   removeTrackingOrder,
   syncTrackingOrders,
-} from '../../server/trackingService';
+} from '../../server/trackingService.js';
 
 type VercelLikeRequest = IncomingMessage & {
   body?: unknown;

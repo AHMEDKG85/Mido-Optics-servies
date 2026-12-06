@@ -8,7 +8,7 @@ import {
   removeTrackingOrder,
   syncTrackingOrders,
   verifyTrackingOrder,
-} from './server/trackingService';
+} from './server/trackingService.js';
 
 function localTrackingApiPlugin(): Plugin {
   return {
