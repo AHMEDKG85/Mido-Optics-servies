@@ -48,10 +48,8 @@ export type ParsedGitHubContentResult =
 const IGNORED_REPO_FILE_PATTERNS = [
   /^node_modules\//i,
   /^dist\//i,
-  /^dist-tracker\//i,
   /^dev-dist\//i,
   /^functions\//i,
-  /^mido-optics-tracking\//i,
   /^package(-lock)?\.json$/i,
   /^tsconfig(\.[^/]+)?\.json$/i,
   /^vercel\.json$/i,

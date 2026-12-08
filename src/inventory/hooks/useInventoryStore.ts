@@ -132,9 +132,20 @@ function readLocalState(): LocalInventoryState {
       return init;
     }
     const parsed = JSON.parse(raw) as Partial<LocalInventoryState>;
+    const legacyDefaultArFix: Record<string, { from: string; to: string }> = {
+      cat_fashion_estate: { from: 'فاشون إستيت', to: 'فاشون استيت' },
+      cat_mens_sunglasses: { from: 'نظارات شمس رجالي', to: 'شمس رجالي' },
+      cat_womens_sunglasses: { from: 'نظارات شمس حريمي', to: 'شمس حريمي' },
+    };
     const categories =
       Array.isArray(parsed.categories) && parsed.categories.length > 0
-        ? parsed.categories
+        ? parsed.categories.map((cat) => {
+            const fix = legacyDefaultArFix[cat.id];
+            if (fix && cat.nameAr === fix.from) {
+              return { ...cat, nameAr: fix.to };
+            }
+            return cat;
+          })
         : buildInitialDefaultCategories('local');
     return {
       categories,

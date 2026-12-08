@@ -80,7 +80,6 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
         pathname,
         customer,
         publicBaseUrl: settings.publicBaseUrl,
-        trackingPortalUrl: settings.trackingPortalUrl,
       })
     : '';
   const trackingCode = customer ? deriveTrackingCode(customer) : '';
@@ -541,9 +540,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
                 <span>نسخ الرابط</span>
               </button>
               <a
-                href={trackingUrl.includes('?code=') ? trackingUrl : `#track-${customer.tok}`}
-                target={trackingUrl.includes('?code=') ? '_blank' : undefined}
-                rel={trackingUrl.includes('?code=') ? 'noopener noreferrer' : undefined}
+                href={`#track-${customer.tok}`}
                 className="min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#15232f] text-xs font-semibold inline-flex items-center justify-center gap-1.5"
               >
                 <ExternalLink className="w-4 h-4" />

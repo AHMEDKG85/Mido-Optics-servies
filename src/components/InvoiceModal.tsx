@@ -76,7 +76,6 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
         pathname,
         customer,
         publicBaseUrl: settings.publicBaseUrl,
-        trackingPortalUrl: settings.trackingPortalUrl,
       })
     : '';
   const customerTrackingCode = customer ? deriveTrackingCode(customer) : '';

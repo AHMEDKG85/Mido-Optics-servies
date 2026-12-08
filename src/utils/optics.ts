@@ -28,10 +28,8 @@ import {
   WebProductCategory,
 } from '../types/optics';
 import {
-  buildStandaloneTrackingUrl,
   deriveTrackingCode,
   sanitizeTrackingPin,
-  sanitizeTrackingPortalUrl,
 } from './trackingSync';
 
 export function clampNumber(value: unknown, min = 0, max = 10_000_000): number {
@@ -132,35 +130,13 @@ export function resolveCustomerTrackingUrl(params: {
   pathname: string;
   customer: Pick<CustomerRecord, 'id' | 'tok'>;
   publicBaseUrl?: string;
-  trackingPortalUrl?: string;
 }): string {
-  const cleanPortal = sanitizeTrackingPortalUrl(params.trackingPortalUrl);
-  if (cleanPortal) {
-    return buildStandaloneTrackingUrl(cleanPortal, deriveTrackingCode(params.customer));
-  }
   return buildTrackingUrl(
     params.origin,
     params.pathname,
     params.customer.tok,
     params.publicBaseUrl
   );
-}
-
-function appendStandaloneCredentialsIfMissing(params: {
-  rawTemplate: string;
-  renderedText: string;
-  trackingUrl: string;
-  trackingCode: string;
-  trackingPin: string;
-}): string {
-  const { rawTemplate, renderedText, trackingUrl, trackingCode, trackingPin } = params;
-  const usesStandalonePortal = trackingUrl.includes('?code=');
-  const templateExplicitlyHasTokens =
-    rawTemplate.includes('{code}') && rawTemplate.includes('{pin}');
-  if (!usesStandalonePortal || templateExplicitlyHasTokens || !trackingCode || !trackingPin) {
-    return renderedText;
-  }
-  return `${renderedText}\nرمز التتبع: ${trackingCode} | كلمة المرور (PIN): ${trackingPin}`;
 }
 
 export function renderWhatsAppMessage(params: {
@@ -189,7 +165,7 @@ export function renderWhatsAppMessage(params: {
   const trackingPin = sanitizeTrackingPin(customer.trackingPin);
   const rawTpl = template || DEFAULT_WA_TEMPLATE;
 
-  const rendered = rawTpl
+  return rawTpl
     .replaceAll('{name}', customer.name || 'عميلنا العزيز')
     .replaceAll('{status}', stageLabel)
     .replaceAll('{link}', trackingUrl)
@@ -199,14 +175,6 @@ export function renderWhatsAppMessage(params: {
     .replaceAll('{lens}', customer.lens || 'العدسات المختارة')
     .replaceAll('{rest}', String(remaining))
     .replaceAll('{shop}', shopName);
-
-  return appendStandaloneCredentialsIfMissing({
-    rawTemplate: rawTpl,
-    renderedText: rendered,
-    trackingUrl,
-    trackingCode,
-    trackingPin,
-  });
 }
 
 export function renderReadyPickupMessage(params: {
@@ -235,7 +203,7 @@ export function renderReadyPickupMessage(params: {
       : '';
   const trackingPin = sanitizeTrackingPin(params.customer.trackingPin);
   const tpl = (params.template || '').trim() || DEFAULT_READY_WA_TEMPLATE;
-  const rendered = tpl
+  return tpl
     .replaceAll('{name}', params.customer.name || 'عميلنا العزيز')
     .replaceAll('{shop}', shop)
     .replaceAll('{details}', detailsLine)
@@ -246,14 +214,6 @@ export function renderReadyPickupMessage(params: {
     .replaceAll('{code}', trackingCode)
     .replaceAll('{pin}', trackingPin)
     .replaceAll('{link}', params.trackingUrl);
-
-  return appendStandaloneCredentialsIfMissing({
-    rawTemplate: tpl,
-    renderedText: rendered,
-    trackingUrl: params.trackingUrl,
-    trackingCode,
-    trackingPin,
-  });
 }
 
 export function buildSmsUrl(phone: string, message: string): string {

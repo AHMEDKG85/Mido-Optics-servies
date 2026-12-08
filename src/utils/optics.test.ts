@@ -1291,55 +1291,31 @@ test('resolveCustomerTrackingUrl, {code}/{pin} interpolation, and trackingPin no
   assert.ok(invalidPinCustomer);
   assert.equal(invalidPinCustomer.trackingPin, undefined);
 
-  // When trackingPortalUrl is set, resolves standalone ?code=MDO-XXXX URL
-  const standaloneUrl = resolveCustomerTrackingUrl({
+  // Resolves cleanly to #track-<tok> on the configured public base URL
+  const trackingUrl = resolveCustomerTrackingUrl({
     origin: 'https://mido-optics.web.app',
     pathname: '/',
     customer,
     publicBaseUrl: 'https://custom-store.web.app',
-    trackingPortalUrl: 'https://mido-optics-servies-czf492mtx-ahmed-b7cd.vercel.app/',
   });
-  assert.equal(
-    standaloneUrl,
-    'https://mido-optics-servies-czf492mtx-ahmed-b7cd.vercel.app/?code=MDO-AB12'
-  );
+  assert.equal(trackingUrl, 'https://custom-store.web.app/#track-ab12cd34ef');
 
-  // When trackingPortalUrl is unset, falls back cleanly to #track-<tok>
-  const fallbackUrl = resolveCustomerTrackingUrl({
-    origin: 'https://mido-optics.web.app',
-    pathname: '/',
-    customer,
-    publicBaseUrl: 'https://custom-store.web.app',
-    trackingPortalUrl: '',
-  });
-  assert.equal(fallbackUrl, 'https://custom-store.web.app/#track-ab12cd34ef');
-
-  // Template without {code}/{pin} auto-appends credentials when using standalone URL
-  const autoAppendedMsg = renderWhatsAppMessage({
-    template: 'أهلاً {name}، حالتك: {status}\n{link}',
-    customer,
-    trackingUrl: standaloneUrl,
-    shopName: 'Mido Optics',
-  });
-  assert.match(autoAppendedMsg, /رمز التتبع: MDO-AB12/);
-  assert.match(autoAppendedMsg, /كلمة المرور \(PIN\): 4829/);
-
-  // Explicit {code} and {pin} tokens replace cleanly without duplicate appended line
+  // Explicit {code} and {pin} tokens replace cleanly
   const explicitMsg = renderReadyPickupMessage({
     template: 'يا {name} جاهزة! الكود {code} والبن {pin}: {link}',
     customer,
-    trackingUrl: standaloneUrl,
+    trackingUrl,
     shopName: 'Mido Optics',
   });
   assert.equal(
     explicitMsg,
-    'يا رامي نبيل جاهزة! الكود MDO-AB12 والبن 4829: https://mido-optics-servies-czf492mtx-ahmed-b7cd.vercel.app/?code=MDO-AB12'
+    'يا رامي نبيل جاهزة! الكود MDO-AB12 والبن 4829: https://custom-store.web.app/#track-ab12cd34ef'
   );
 
-  // Default templates include frame, lens, remaining balance, short code, password, and portal link
+  // Default templates include frame, lens, remaining balance, short code, password, and tracking link
   const defaultMsg = renderWhatsAppMessage({
     customer,
-    trackingUrl: standaloneUrl,
+    trackingUrl,
     shopName: 'Mido Optics',
   });
   assert.match(defaultMsg, /Ray-Ban Clubmaster/);
@@ -1349,11 +1325,20 @@ test('resolveCustomerTrackingUrl, {code}/{pin} interpolation, and trackingPin no
   assert.match(defaultMsg, /4829/);
   assert.equal(defaultMsg.split('4829').length - 1, 1);
 
+  // Template without {code}/{pin} works cleanly with explicit link
+  const linkOnlyMsg = renderWhatsAppMessage({
+    template: 'أهلاً {name}، حالتك: {status}\n{link}',
+    customer,
+    trackingUrl,
+    shopName: 'Mido Optics',
+  });
+  assert.match(linkOnlyMsg, /https:\/\/custom-store\.web\.app\/#track-ab12cd34ef/);
+
   // Receipt share summary also carries code + PIN when present
   const summary = buildReceiptShareSummary({
     customer,
     shopName: 'Mido Optics',
-    trackingUrl: standaloneUrl,
+    trackingUrl,
   });
   assert.match(summary, /رمز التتبع: MDO-AB12/);
   assert.match(summary, /كلمة المرور \(PIN\): 4829/);

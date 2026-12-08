@@ -283,7 +283,6 @@ function MidoOpticsApp() {
         pathname,
         customer: record,
         publicBaseUrl: store.settings.publicBaseUrl,
-        trackingPortalUrl: store.settings.trackingPortalUrl,
       });
       const dispatch = buildStageWhatsAppDispatch({
         customer: record,
@@ -341,7 +340,6 @@ function MidoOpticsApp() {
       store.settings.readyWaTemplate,
       store.settings.shopName,
       store.settings.publicBaseUrl,
-      store.settings.trackingPortalUrl,
     ]
   );
 
@@ -442,7 +440,6 @@ function MidoOpticsApp() {
           pathname: window.location.pathname,
           customer: record,
           publicBaseUrl: store.settings.publicBaseUrl,
-          trackingPortalUrl: store.settings.trackingPortalUrl,
         });
         void generateReceiptImageAsset({
           customer: record,

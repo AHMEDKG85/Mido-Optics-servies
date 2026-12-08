@@ -100,7 +100,6 @@ export interface ShopSettings {
   feedbackWaTemplate?: string;
   birthdayWaTemplate?: string;
   publicBaseUrl: string;
-  trackingPortalUrl?: string;
   websiteUrl?: string;
   autoTransferWebOrdersToWhatsApp?: boolean;
 }

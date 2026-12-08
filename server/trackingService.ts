@@ -3,12 +3,12 @@ import type {
   LocalizedText,
   OpticalUsageCategory,
   OrderStepKey,
-  PublicTrackedOrder,
-  TrackingHealthResponse,
+  TrackingSyncSourceMode,
   TrackingTimelineStep,
-  TrackingVerifyResponse,
-  VerificationSourceMode,
-} from '../src/tracking/types.js';
+} from '../src/types/tracking.js';
+
+export const DEFAULT_MAIN_RTDB_URL =
+  'https://gen-lang-client-0555694047-default-rtdb.firebaseio.com';
 
 export interface StoredTrackingOrderRecord {
   orderNumber: string;
@@ -74,149 +74,6 @@ export function hashTrackingPin(pin: string, saltHex?: string): string {
   return `scrypt$${cost}$${blockSize}$${parallelization}$${salt}$${derived.toString('hex')}`;
 }
 
-export function verifyPinAgainstHash(pin: string, storedHash: unknown): boolean {
-  if (typeof storedHash !== 'string' || !storedHash) return false;
-  const cleanPin = normalizeVerificationPin(pin);
-  if (!cleanPin) return false;
-
-  try {
-    if (storedHash.startsWith('scrypt$')) {
-      const parts = storedHash.split('$');
-      if (parts.length !== 6) return false;
-      const cost = Number(parts[1]);
-      const blockSize = Number(parts[2]);
-      const parallelization = Number(parts[3]);
-      const salt = parts[4];
-      const expectedHex = parts[5];
-      if (
-        !Number.isInteger(cost) ||
-        cost < 1024 ||
-        cost > 65536 ||
-        !Number.isInteger(blockSize) ||
-        !Number.isInteger(parallelization) ||
-        !/^[a-f0-9]{16,64}$/i.test(salt) ||
-        !/^[a-f0-9]{64,128}$/i.test(expectedHex)
-      ) {
-        return false;
-      }
-      const expectedBuf = Buffer.from(expectedHex, 'hex');
-      const derivedBuf = crypto.scryptSync(cleanPin, salt, expectedBuf.length, {
-        N: cost,
-        r: blockSize,
-        p: parallelization,
-      });
-      if (derivedBuf.length !== expectedBuf.length) return false;
-      return crypto.timingSafeEqual(derivedBuf, expectedBuf);
-    }
-
-    if (storedHash.startsWith('sha256$')) {
-      const parts = storedHash.split('$');
-      if (parts.length !== 3) return false;
-      const salt = parts[1];
-      const expectedHex = parts[2];
-      if (!salt || !/^[a-f0-9]{64}$/i.test(expectedHex)) return false;
-      const expectedBuf = Buffer.from(expectedHex, 'hex');
-      const derivedBuf = crypto
-        .createHash('sha256')
-        .update(`${salt}:${cleanPin}`, 'utf8')
-        .digest();
-      if (derivedBuf.length !== expectedBuf.length) return false;
-      return crypto.timingSafeEqual(derivedBuf, expectedBuf);
-    }
-
-    if (/^[a-f0-9]{64}$/i.test(storedHash)) {
-      const expectedBuf = Buffer.from(storedHash, 'hex');
-      const derivedBuf = crypto.createHash('sha256').update(cleanPin, 'utf8').digest();
-      if (derivedBuf.length !== expectedBuf.length) return false;
-      return crypto.timingSafeEqual(derivedBuf, expectedBuf);
-    }
-
-    return false;
-  } catch {
-    return false;
-  }
-}
-
-interface RateBucket {
-  failures: number;
-  resetAtMs: number;
-}
-
-export class TrackingRateLimiter {
-  private readonly buckets = new Map<string, RateBucket>();
-  private readonly windowMs: number;
-  private readonly maxPerCode: number;
-  private readonly maxPerIp: number;
-  private readonly nowFn: () => number;
-
-  constructor(options?: {
-    windowMs?: number;
-    maxPerCode?: number;
-    maxPerIp?: number;
-    nowFn?: () => number;
-  }) {
-    this.windowMs = options?.windowMs ?? 15 * 60 * 1000;
-    this.maxPerCode = options?.maxPerCode ?? 6;
-    this.maxPerIp = options?.maxPerIp ?? 20;
-    this.nowFn = options?.nowFn ?? (() => Date.now());
-  }
-
-  private pruneExpired(now: number): void {
-    if (this.buckets.size < 1500) return;
-    for (const [key, bucket] of this.buckets.entries()) {
-      if (bucket.resetAtMs <= now) {
-        this.buckets.delete(key);
-      }
-    }
-  }
-
-  private checkBucket(key: string, limit: number, now: number): number {
-    const existing = this.buckets.get(key);
-    if (!existing) return 0;
-    if (existing.resetAtMs <= now) {
-      this.buckets.delete(key);
-      return 0;
-    }
-    if (existing.failures >= limit) {
-      return Math.max(1, Math.ceil((existing.resetAtMs - now) / 1000));
-    }
-    return 0;
-  }
-
-  check(ip: string, code: string): { allowed: true } | { allowed: false; retryAfterSeconds: number } {
-    const now = this.nowFn();
-    this.pruneExpired(now);
-    const safeIp = ip || 'unknown';
-    const ipWait = this.checkBucket(`ip:${safeIp}`, this.maxPerIp, now);
-    const codeWait = this.checkBucket(`code:${safeIp}::${code}`, this.maxPerCode, now);
-    const retryAfterSeconds = Math.max(ipWait, codeWait);
-    if (retryAfterSeconds > 0) {
-      return { allowed: false, retryAfterSeconds };
-    }
-    return { allowed: true };
-  }
-
-  recordFailure(ip: string, code: string): void {
-    const now = this.nowFn();
-    const safeIp = ip || 'unknown';
-    for (const key of [`ip:${safeIp}`, `code:${safeIp}::${code}`]) {
-      const existing = this.buckets.get(key);
-      if (!existing || existing.resetAtMs <= now) {
-        this.buckets.set(key, { failures: 1, resetAtMs: now + this.windowMs });
-      } else {
-        existing.failures += 1;
-      }
-    }
-  }
-
-  recordSuccess(ip: string, code: string): void {
-    const safeIp = ip || 'unknown';
-    this.buckets.delete(`code:${safeIp}::${code}`);
-  }
-}
-
-const defaultRateLimiter = new TrackingRateLimiter();
-
 function resolveLocalized(
   raw: unknown,
   fallbackAr: string,
@@ -243,25 +100,6 @@ function clampStatusIndex(raw: unknown): number {
   return Math.max(0, Math.min(4, Math.trunc(num)));
 }
 
-function resolveStatusStep(record: StoredTrackingOrderRecord): {
-  status: OrderStepKey;
-  statusIndex: number;
-  delivered: boolean;
-} {
-  const delivered = Boolean(record.delivered || record.status === 'delivered');
-  if (delivered) {
-    return { status: 'delivered', statusIndex: 4, delivered: true };
-  }
-  if (typeof record.status === 'string') {
-    const idx = ORDERED_STEPS.indexOf(record.status as Exclude<OrderStepKey, 'delivered'>);
-    if (idx !== -1) {
-      return { status: ORDERED_STEPS[idx], statusIndex: idx, delivered: false };
-    }
-  }
-  const idx = clampStatusIndex(record.statusIndex ?? 0);
-  return { status: ORDERED_STEPS[idx], statusIndex: idx, delivered: false };
-}
-
 function normalizeTimeline(
   rawTimeline: StoredTrackingOrderRecord['timeline'],
   statusIndex: number
@@ -286,191 +124,6 @@ function normalizeTimeline(
     completedAt: idx <= statusIndex ? (incomingByStep.get(step) ?? null) : null,
   }));
 }
-
-/**
- * Projects a raw RTDB order record onto a strict public tracking payload.
- * Intentionally strips any customer PII (phone, email, address, Rx, billing).
- */
-export function projectPublicTrackedOrder(
-  code: string,
-  record: StoredTrackingOrderRecord
-): PublicTrackedOrder {
-  const { status, statusIndex, delivered } = resolveStatusStep(record);
-  const rawProduct = (record.product && typeof record.product === 'object'
-    ? record.product
-    : {}) as NonNullable<StoredTrackingOrderRecord['product']>;
-
-  const rawCategory = String(rawProduct.category || 'distance');
-  const category: OpticalUsageCategory =
-    rawCategory === 'reading' ||
-    rawCategory === 'sunglasses' ||
-    rawCategory === 'accessory' ||
-    rawCategory === 'other'
-      ? rawCategory
-      : 'distance';
-
-  const usageType =
-    rawProduct.usageType === 'distance' || rawProduct.usageType === 'reading'
-      ? rawProduct.usageType
-      : '';
-
-  const quantityRaw = Number(rawProduct.quantity);
-  const quantity =
-    Number.isFinite(quantityRaw) && quantityRaw >= 1 && quantityRaw <= 20
-      ? Math.trunc(quantityRaw)
-      : 1;
-
-  return {
-    orderNumber:
-      typeof record.orderNumber === 'string' && record.orderNumber.trim()
-        ? record.orderNumber.trim().slice(0, 32)
-        : code,
-    orderDate:
-      typeof record.orderDate === 'string' && /^\d{4}-\d{2}-\d{2}/.test(record.orderDate)
-        ? record.orderDate.slice(0, 10)
-        : '',
-    expectedPickupDate:
-      typeof record.expectedPickupDate === 'string' &&
-      /^\d{4}-\d{2}-\d{2}/.test(record.expectedPickupDate)
-        ? record.expectedPickupDate.slice(0, 10)
-        : '',
-    status,
-    statusIndex,
-    delivered,
-    branchName: resolveLocalized(
-      record.branchName,
-      'MIDO OPTICS — الفرع الرئيسي',
-      'MIDO OPTICS — Main Boutique'
-    ),
-    product: {
-      category,
-      frameName:
-        typeof rawProduct.frameName === 'string' && rawProduct.frameName.trim()
-          ? rawProduct.frameName.trim().slice(0, 120)
-          : 'MIDO Signature Optical Frame',
-      frameColor: resolveLocalized(rawProduct.frameColor, 'أسود × ذهبي', 'Black & Gold'),
-      lensType: resolveLocalized(
-        rawProduct.lensType,
-        'عدسات طبية عالية النقاء',
-        'Precision Optical Lenses'
-      ),
-      usageType,
-      quantity,
-      orderNote: resolveLocalized(rawProduct.orderNote, '', ''),
-    },
-    timeline: normalizeTimeline(record.timeline, statusIndex),
-  };
-}
-
-// Deterministic preview sandbox records used ONLY when FIREBASE_DATABASE_URL is not configured.
-// Every record stores a real scrypt PIN hash verified identically to live RTDB records.
-const PREVIEW_SANDBOX_ORDERS: Record<string, StoredTrackingOrderRecord> = {
-  'MDO-2048': {
-    orderNumber: 'MDO-2048',
-    orderDate: '2026-12-01',
-    expectedPickupDate: '2026-12-07',
-    status: 'fitting',
-    statusIndex: 3,
-    delivered: false,
-    branchName: {
-      ar: 'بوتيك MIDO OPTICS الرئيسي',
-      en: 'MIDO OPTICS Main Boutique',
-    },
-    product: {
-      category: 'distance',
-      frameName: 'Tom Ford FT5634-B Acetate',
-      frameColor: { ar: 'أسود لامع × ذراع ذهبي', en: 'Gloss Black & Brushed Gold' },
-      lensType: {
-        ar: 'عدسات بلو كات ألماني طبقة حماية مضادة للانعكاس',
-        en: 'German Blue-Cut Anti-Reflective 1.67 Lenses',
-      },
-      usageType: 'distance',
-      quantity: 1,
-      orderNote: {
-        ar: 'تركيب ومعايرة دقيقة لمركز الإبصار',
-        en: 'Precision optical edging and pupillary calibration',
-      },
-    },
-    timeline: [
-      { step: 'received', completedAt: 1796119200000 },
-      { step: 'lenses_ordered', completedAt: 1796194800000 },
-      { step: 'lenses_arrived', completedAt: 1796281200000 },
-      { step: 'fitting', completedAt: 1796367600000 },
-      { step: 'ready', completedAt: null },
-    ],
-    pinHash: hashTrackingPin('4829', '9e3f01a8b42c7712d5e9114a32f04b7c'),
-  },
-  'MDO-3190': {
-    orderNumber: 'MDO-3190',
-    orderDate: '2026-11-28',
-    expectedPickupDate: '2026-12-06',
-    status: 'ready',
-    statusIndex: 4,
-    delivered: false,
-    branchName: {
-      ar: 'بوتيك MIDO OPTICS الرئيسي',
-      en: 'MIDO OPTICS Main Boutique',
-    },
-    product: {
-      category: 'sunglasses',
-      frameName: 'Cartier CT0287S Aviator Gold',
-      frameColor: { ar: 'ذهبي شامبين × عدسة زرقاء متدرجة', en: 'Champagne Gold & Ice Blue Gradient' },
-      lensType: {
-        ar: 'عدسات شمسية بولارايزد UV400 طبية',
-        en: 'Polarized UV400 Prescription Sun Lenses',
-      },
-      usageType: 'distance',
-      quantity: 1,
-      orderNote: {
-        ar: 'تم اجتياز فحص الجودة النهائي والتعقيم',
-        en: 'Passed final optical inspection & ultrasonic cleaning',
-      },
-    },
-    timeline: [
-      { step: 'received', completedAt: 1795860000000 },
-      { step: 'lenses_ordered', completedAt: 1795946400000 },
-      { step: 'lenses_arrived', completedAt: 1796032800000 },
-      { step: 'fitting', completedAt: 1796119200000 },
-      { step: 'ready', completedAt: 1796205600000 },
-    ],
-    pinHash: hashTrackingPin('7315', '3a71c5f9e0248b116d4c903e2f8a1d55'),
-  },
-  'MDO-1904': {
-    orderNumber: 'MDO-1904',
-    orderDate: '2026-12-04',
-    expectedPickupDate: '2026-12-09',
-    status: 'lenses_ordered',
-    statusIndex: 1,
-    delivered: false,
-    branchName: {
-      ar: 'بوتيك MIDO OPTICS الرئيسي',
-      en: 'MIDO OPTICS Main Boutique',
-    },
-    product: {
-      category: 'reading',
-      frameName: 'Montblanc MB0129O Rimless Titanium',
-      frameColor: { ar: 'تيتانيوم فضي × لمسة ذهبية', en: 'Brushed Titanium & Gold Bridge' },
-      lensType: {
-        ar: 'عدسات قراءة مالتي كوت فائقة الخفة',
-        en: 'Ultra-Light Multi-Coat Reading Lenses',
-      },
-      usageType: 'reading',
-      quantity: 1,
-      orderNote: {
-        ar: 'تجهيز خاص لإطار تيتانيوم بدون برواز',
-        en: 'Custom rimless titanium drill-mount lens crafting',
-      },
-    },
-    timeline: [
-      { step: 'received', completedAt: 1796378400000 },
-      { step: 'lenses_ordered', completedAt: 1796457600000 },
-      { step: 'lenses_arrived', completedAt: null },
-      { step: 'fitting', completedAt: null },
-      { step: 'ready', completedAt: null },
-    ],
-    pinHash: hashTrackingPin('2026', '7c22d4a90b813e6f512904ac77b3e118'),
-  },
-};
 
 interface CachedAccessToken {
   token: string;
@@ -567,206 +220,20 @@ async function getGoogleOAuthAccessToken(sa: ServiceAccountShape): Promise<strin
   }
 }
 
-function getNormalizedRtdbBaseUrl(): string | null {
-  const rawUrl = String(process.env.FIREBASE_DATABASE_URL || '').trim();
-  if (!rawUrl) return null;
+export function getNormalizedRtdbBaseUrl(): string {
+  const rawUrl = String(process.env.FIREBASE_DATABASE_URL || '').trim() || DEFAULT_MAIN_RTDB_URL;
   try {
     const parsed = new URL(rawUrl);
     const isLocalEmulator =
       parsed.protocol === 'http:' &&
       (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost');
     if (parsed.protocol !== 'https:' && !isLocalEmulator) {
-      return null;
+      return DEFAULT_MAIN_RTDB_URL;
     }
     return parsed.origin;
   } catch {
-    return null;
+    return DEFAULT_MAIN_RTDB_URL;
   }
-}
-
-export function getTrackingVerificationMode(): {
-  source: VerificationSourceMode;
-  sandboxEnabled: boolean;
-} {
-  const rtdbUrl = getNormalizedRtdbBaseUrl();
-  if (rtdbUrl) {
-    return { source: 'firebase-rtdb', sandboxEnabled: false };
-  }
-  const sandboxDisabled = String(process.env.DISABLE_TRACKING_SANDBOX || '').trim() === 'true';
-  return { source: 'preview-sandbox', sandboxEnabled: !sandboxDisabled };
-}
-
-export function getTrackingHealthStatus(): TrackingHealthResponse {
-  const mode = getTrackingVerificationMode();
-  return {
-    ok: true,
-    service: 'mido-optics-tracking',
-    source: mode.source,
-    sandboxEnabled: mode.sandboxEnabled,
-  };
-}
-
-async function fetchTrackingOrderFromFirebaseRtdb(
-  rtdbBaseUrl: string,
-  code: string
-): Promise<StoredTrackingOrderRecord | null> {
-  const encodedCode = encodeURIComponent(code);
-  const serviceAccount = parseServiceAccountFromEnv();
-  const dbSecret = String(process.env.FIREBASE_DATABASE_SECRET || '').trim();
-
-  let requestUrl = `${rtdbBaseUrl}/trackingOrders/${encodedCode}.json`;
-  const headers: Record<string, string> = { Accept: 'application/json' };
-
-  if (serviceAccount) {
-    const accessToken = await getGoogleOAuthAccessToken(serviceAccount);
-    headers.Authorization = `Bearer ${accessToken}`;
-  } else if (dbSecret) {
-    requestUrl += `?auth=${encodeURIComponent(dbSecret)}`;
-  } else {
-    throw new Error('Missing Firebase RTDB server credentials');
-  }
-
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 5000);
-  try {
-    const response = await fetch(requestUrl, {
-      method: 'GET',
-      headers,
-      signal: controller.signal,
-    });
-    if (!response.ok) {
-      throw new Error(`RTDB lookup failed (${response.status})`);
-    }
-    const data = (await response.json()) as unknown;
-    if (!data || typeof data !== 'object') return null;
-    return data as StoredTrackingOrderRecord;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-export interface VerifyTrackingDependencies {
-  rateLimiter?: TrackingRateLimiter;
-  fetchOrder?: (code: string) => Promise<StoredTrackingOrderRecord | null>;
-  modeOverride?: VerificationSourceMode;
-}
-
-export interface VerifyTrackingResult {
-  httpStatus: number;
-  body: TrackingVerifyResponse;
-}
-
-export async function verifyTrackingOrder(
-  input: { trackingCode: unknown; pin: unknown; clientIp?: string },
-  deps?: VerifyTrackingDependencies
-): Promise<VerifyTrackingResult> {
-  const code = normalizeTrackingCode(input.trackingCode);
-  const pin = normalizeVerificationPin(input.pin);
-
-  if (!code || !pin) {
-    return {
-      httpStatus: 400,
-      body: {
-        ok: false,
-        code: 'INVALID_INPUT',
-        error: {
-          ar: 'يرجى إدخال رمز تتبع صحيح (4 أحرف أو أرقام على الأقل) ورمز تحقق PIN مكون من 4 إلى 12 خانة.',
-          en: 'Please enter a valid order tracking code (4+ characters) and a 4–12 character verification PIN.',
-        },
-      },
-    };
-  }
-
-  const limiter = deps?.rateLimiter ?? defaultRateLimiter;
-  const clientIp = (input.clientIp || 'unknown').slice(0, 64);
-  const rateCheck = limiter.check(clientIp, code);
-  if (!rateCheck.allowed) {
-    return {
-      httpStatus: 429,
-      body: {
-        ok: false,
-        code: 'RATE_LIMITED',
-        retryAfterSeconds: rateCheck.retryAfterSeconds,
-        error: {
-          ar: 'تم تجاوز عدد محاولات التحقق المسموح بها مؤقتاً. يرجى الانتظار عدة دقائق ثم المحاولة مجدداً.',
-          en: 'Too many verification attempts. Please wait a few minutes before trying again.',
-        },
-      },
-    };
-  }
-
-  const rtdbBaseUrl = getNormalizedRtdbBaseUrl();
-  const mode: VerificationSourceMode =
-    deps?.modeOverride ?? (rtdbBaseUrl ? 'firebase-rtdb' : 'preview-sandbox');
-
-  let record: StoredTrackingOrderRecord | null = null;
-  try {
-    if (deps?.fetchOrder) {
-      record = await deps.fetchOrder(code);
-    } else if (rtdbBaseUrl) {
-      record = await fetchTrackingOrderFromFirebaseRtdb(rtdbBaseUrl, code);
-    } else if (String(process.env.DISABLE_TRACKING_SANDBOX || '').trim() !== 'true') {
-      record = PREVIEW_SANDBOX_ORDERS[code] ?? null;
-    } else {
-      return {
-        httpStatus: 503,
-        body: {
-          ok: false,
-          code: 'SERVICE_UNAVAILABLE',
-          error: {
-            ar: 'خدمة التحقق السحابي غير مهيأة حالياً.',
-            en: 'Order verification service is not configured yet.',
-          },
-        },
-      };
-    }
-  } catch {
-    return {
-      httpStatus: 503,
-      body: {
-        ok: false,
-        code: 'SERVICE_UNAVAILABLE',
-        error: {
-          ar: 'تعذر الاتصال بقاعدة بيانات التتبع حالياً. حاول مرة أخرى بعد قليل.',
-          en: 'Unable to reach the tracking database right now. Please try again shortly.',
-        },
-      },
-    };
-  }
-
-  // Always run PIN comparison against a dummy scrypt hash when record doesn't exist
-  // to equalize timing and return identical error payload (prevents order code enumeration).
-  const DUMMY_HASH =
-    'scrypt$16384$8$1$00112233445566778899aabbccddeeff$0000000000000000000000000000000000000000000000000000000000000000';
-  const candidateHash = record?.pinHash || DUMMY_HASH;
-  const pinMatches = verifyPinAgainstHash(pin, candidateHash);
-
-  if (!record || !pinMatches) {
-    limiter.recordFailure(clientIp, code);
-    return {
-      httpStatus: 401,
-      body: {
-        ok: false,
-        code: 'INVALID_CREDENTIALS',
-        error: {
-          ar: 'رمز التتبع أو رمز التحقق (PIN) غير صحيح. تأكد من البيانات الموجودة في إيصال الطلب.',
-          en: 'Invalid tracking code or verification PIN. Please double-check your order receipt.',
-        },
-      },
-    };
-  }
-
-  limiter.recordSuccess(clientIp, code);
-  const publicOrder = projectPublicTrackedOrder(code, record);
-
-  return {
-    httpStatus: 200,
-    body: {
-      ok: true,
-      source: mode,
-      order: publicOrder,
-    },
-  };
 }
 
 const DEFAULT_STORE_FIREBASE_PROJECT_ID = 'gen-lang-client-0555694047';
@@ -1073,13 +540,13 @@ export async function syncTrackingOrders(
   inputs: unknown[],
   deps?: {
     writeOrder?: (code: string, record: StoredTrackingOrderRecord) => Promise<void>;
-    modeOverride?: VerificationSourceMode;
+    modeOverride?: TrackingSyncSourceMode;
   }
 ): Promise<{
   httpStatus: number;
   body: {
     ok: boolean;
-    source: VerificationSourceMode;
+    source: TrackingSyncSourceMode;
     syncedCodes: string[];
     skippedCount: number;
     error?: string;
@@ -1097,7 +564,7 @@ export async function syncTrackingOrders(
       httpStatus: 400,
       body: {
         ok: false,
-        source: deps?.modeOverride ?? getTrackingVerificationMode().source,
+        source: deps?.modeOverride ?? 'firebase-rtdb',
         syncedCodes: [],
         skippedCount: inputs.length,
         error: 'No valid tracking order payload provided.',
@@ -1106,20 +573,15 @@ export async function syncTrackingOrders(
   }
 
   const rtdbBaseUrl = getNormalizedRtdbBaseUrl();
-  const mode: VerificationSourceMode =
-    deps?.modeOverride ?? (rtdbBaseUrl ? 'firebase-rtdb' : 'preview-sandbox');
+  const mode: TrackingSyncSourceMode = deps?.modeOverride ?? 'firebase-rtdb';
   const syncedCodes: string[] = [];
 
   try {
     for (const item of normalizedList) {
       if (deps?.writeOrder) {
         await deps.writeOrder(item.code, item.record);
-      } else if (rtdbBaseUrl) {
-        await writeTrackingOrderToFirebaseRtdb(rtdbBaseUrl, item.code, item.record);
-      } else if (String(process.env.DISABLE_TRACKING_SANDBOX || '').trim() !== 'true') {
-        PREVIEW_SANDBOX_ORDERS[item.code] = item.record;
       } else {
-        throw new Error('Tracking database is not configured');
+        await writeTrackingOrderToFirebaseRtdb(rtdbBaseUrl, item.code, item.record);
       }
       syncedCodes.push(item.code);
     }
@@ -1151,11 +613,11 @@ export async function removeTrackingOrder(
   rawCode: unknown,
   deps?: {
     deleteOrder?: (code: string) => Promise<void>;
-    modeOverride?: VerificationSourceMode;
+    modeOverride?: TrackingSyncSourceMode;
   }
 ): Promise<{
   httpStatus: number;
-  body: { ok: boolean; source: VerificationSourceMode; deletedCode?: string; error?: string };
+  body: { ok: boolean; source: TrackingSyncSourceMode; deletedCode?: string; error?: string };
 }> {
   const code = normalizeTrackingCode(rawCode);
   if (!code) {
@@ -1163,25 +625,20 @@ export async function removeTrackingOrder(
       httpStatus: 400,
       body: {
         ok: false,
-        source: deps?.modeOverride ?? getTrackingVerificationMode().source,
+        source: deps?.modeOverride ?? 'firebase-rtdb',
         error: 'Invalid trackingCode',
       },
     };
   }
 
   const rtdbBaseUrl = getNormalizedRtdbBaseUrl();
-  const mode: VerificationSourceMode =
-    deps?.modeOverride ?? (rtdbBaseUrl ? 'firebase-rtdb' : 'preview-sandbox');
+  const mode: TrackingSyncSourceMode = deps?.modeOverride ?? 'firebase-rtdb';
 
   try {
     if (deps?.deleteOrder) {
       await deps.deleteOrder(code);
-    } else if (rtdbBaseUrl) {
-      await writeTrackingOrderToFirebaseRtdb(rtdbBaseUrl, code, null);
-    } else if (String(process.env.DISABLE_TRACKING_SANDBOX || '').trim() !== 'true') {
-      delete PREVIEW_SANDBOX_ORDERS[code];
     } else {
-      throw new Error('Tracking database is not configured');
+      await writeTrackingOrderToFirebaseRtdb(rtdbBaseUrl, code, null);
     }
 
     return {
@@ -1203,4 +660,3 @@ export async function removeTrackingOrder(
     };
   }
 }
-

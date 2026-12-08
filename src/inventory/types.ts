@@ -306,7 +306,7 @@ export const DEFAULT_INVENTORY_CATEGORIES: Array<
   {
     id: 'cat_fashion_estate',
     name: 'Fashion Estate',
-    nameAr: 'فاشون إستيت',
+    nameAr: 'فاشون استيت',
     slug: 'fashion-estate',
     sortOrder: 3,
     isDefault: true,
@@ -322,7 +322,7 @@ export const DEFAULT_INVENTORY_CATEGORIES: Array<
   {
     id: 'cat_mens_sunglasses',
     name: "Men's Sunglasses",
-    nameAr: 'نظارات شمس رجالي',
+    nameAr: 'شمس رجالي',
     slug: 'mens-sunglasses',
     sortOrder: 5,
     isDefault: true,
@@ -330,7 +330,7 @@ export const DEFAULT_INVENTORY_CATEGORIES: Array<
   {
     id: 'cat_womens_sunglasses',
     name: "Women's Sunglasses",
-    nameAr: 'نظارات شمس حريمي',
+    nameAr: 'شمس حريمي',
     slug: 'womens-sunglasses',
     sortOrder: 6,
     isDefault: true,

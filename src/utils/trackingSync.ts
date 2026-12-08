@@ -1,11 +1,5 @@
 import { CustomerRecord, USAGE_TYPE_LABELS } from '../types/optics';
-import type { OrderStepKey } from '../tracking/types';
-
-export const LEGACY_PLACEHOLDER_TRACKING_PORTAL_URL =
-  'https://mido-optics-tracking.vercel.app';
-
-export const DEFAULT_SUGGESTED_TRACKING_PORTAL_URL =
-  'https://mido-optics-servies-czf492mtx-ahmed-b7cd.vercel.app';
+import type { OrderStepKey } from '../types/tracking';
 
 const ORDERED_STEP_KEYS: Array<Exclude<OrderStepKey, 'delivered'>> = [
   'received',
@@ -38,33 +32,6 @@ export interface TrackingSyncPayload {
     completedAt: number | null;
   }>;
   pinHash: string;
-}
-
-export function sanitizeTrackingPortalUrl(raw: unknown): string {
-  const trimmed = String(raw ?? '').trim().slice(0, 200);
-  if (!trimmed) return '';
-  try {
-    const parsed = new URL(trimmed);
-    const isLocal =
-      parsed.protocol === 'http:' &&
-      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
-    if (parsed.protocol !== 'https:' && !isLocal) {
-      return '';
-    }
-    const cleanPath =
-      parsed.pathname === '/' ? '' : parsed.pathname.replace(/\/+$/, '');
-    return `${parsed.origin}${cleanPath}`;
-  } catch {
-    return '';
-  }
-}
-
-export function resolveEffectiveTrackingPortalUrl(raw: unknown): string {
-  const cleaned = sanitizeTrackingPortalUrl(raw);
-  if (!cleaned || cleaned === LEGACY_PLACEHOLDER_TRACKING_PORTAL_URL) {
-    return DEFAULT_SUGGESTED_TRACKING_PORTAL_URL;
-  }
-  return cleaned;
 }
 
 export function deriveTrackingCode(
@@ -128,16 +95,6 @@ export async function hashPinSha256Salted(pin: string): Promise<string> {
     .map((b) => b.toString(16).padStart(2, '0'))
     .join('');
   return `sha256$${saltHex}$${hashHex}`;
-}
-
-export function buildStandaloneTrackingUrl(
-  portalBaseUrl: string,
-  trackingCode: string
-): string {
-  const cleanPortal = sanitizeTrackingPortalUrl(portalBaseUrl);
-  const cleanCode = trackingCode.trim().toUpperCase();
-  if (!cleanPortal) return '';
-  return `${cleanPortal}/?code=${encodeURIComponent(cleanCode)}`;
 }
 
 export function buildTrackingSyncPayload(params: {

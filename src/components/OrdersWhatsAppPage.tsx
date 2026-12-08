@@ -565,7 +565,6 @@ export const OrdersWhatsAppPage: React.FC<OrdersWhatsAppPageProps> = ({
               pathname,
               customer: c,
               publicBaseUrl: settings.publicBaseUrl,
-              trackingPortalUrl: settings.trackingPortalUrl,
             });
             const trackingCode = deriveTrackingCode(c);
             const trackingPin = sanitizeTrackingPin(c.trackingPin);

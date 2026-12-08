@@ -147,6 +147,17 @@ test('default categories match the 6 required optical categories', () => {
       "Women's Sunglasses",
     ]
   );
+  assert.deepEqual(
+    DEFAULT_INVENTORY_CATEGORIES.map((c) => c.nameAr),
+    [
+      'فاشون معدن',
+      'فاشون بلاستيك',
+      'فاشون استيت',
+      'TR',
+      'شمس رجالي',
+      'شمس حريمي',
+    ]
+  );
 });
 
 test('Arabic normalization and unified search across barcode, SKU, model, brand, color, and category', () => {

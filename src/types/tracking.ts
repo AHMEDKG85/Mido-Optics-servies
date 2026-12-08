@@ -1,5 +1,3 @@
-export type TrackingLanguage = 'ar' | 'en';
-
 export type OrderStepKey =
   | 'received'
   | 'lenses_ordered'
@@ -42,32 +40,4 @@ export interface PublicTrackedOrder {
   timeline: TrackingTimelineStep[];
 }
 
-export type VerificationSourceMode = 'firebase-rtdb' | 'preview-sandbox';
-
-export interface TrackingVerifySuccessResponse {
-  ok: true;
-  source: VerificationSourceMode;
-  order: PublicTrackedOrder;
-}
-
-export interface TrackingVerifyErrorResponse {
-  ok: false;
-  code:
-    | 'INVALID_INPUT'
-    | 'INVALID_CREDENTIALS'
-    | 'RATE_LIMITED'
-    | 'SERVICE_UNAVAILABLE';
-  error: LocalizedText;
-  retryAfterSeconds?: number;
-}
-
-export type TrackingVerifyResponse =
-  | TrackingVerifySuccessResponse
-  | TrackingVerifyErrorResponse;
-
-export interface TrackingHealthResponse {
-  ok: true;
-  service: 'mido-optics-tracking';
-  source: VerificationSourceMode;
-  sandboxEnabled: boolean;
-}
+export type TrackingSyncSourceMode = 'firebase-rtdb';

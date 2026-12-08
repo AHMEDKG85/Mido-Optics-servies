@@ -8,10 +8,8 @@ import 'dotenv/config';
 import ExcelJS from 'exceljs';
 import {
   authorizeTrackingSyncRequest,
-  getTrackingHealthStatus,
   removeTrackingOrder,
   syncTrackingOrders,
-  verifyTrackingOrder,
 } from './server/trackingService';
 import {
   extractCategoriesFromTypesTs,
@@ -405,26 +403,7 @@ async function startServer() {
     });
   });
 
-  app.get('/api/track/health', (_req: Request, res: Response) => {
-    res.setHeader('Cache-Control', 'no-store');
-    res.json(getTrackingHealthStatus());
-  });
-
-  app.post('/api/track/verify', async (req: Request, res: Response) => {
-    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
-    const result = await verifyTrackingOrder({
-      trackingCode: body.trackingCode,
-      pin: body.pin,
-      clientIp: req.ip || req.socket.remoteAddress || 'unknown',
-    });
-    res.setHeader('Cache-Control', 'no-store');
-    if (!result.body.ok && 'retryAfterSeconds' in result.body && result.body.retryAfterSeconds) {
-      res.setHeader('Retry-After', String(result.body.retryAfterSeconds));
-    }
-    res.status(result.httpStatus).json(result.body);
-  });
-
-  // Syncs sanitized tracking records into local/RTDB tracker store AND optionally relays to external Vercel portal URL
+  // Syncs sanitized order records directly into Main Firebase RTDB (/trackingOrders)
   app.post('/api/track/relay-sync', async (req: Request, res: Response) => {
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
     const authHeader = String(req.headers.authorization || '').trim();
@@ -447,79 +426,16 @@ async function startServer() {
         ? [body.order]
         : [body];
 
-    const localResult =
+    const rtdbResult =
       action === 'delete'
         ? await removeTrackingOrder(body.trackingCode)
         : await syncTrackingOrders(orderList);
 
-    const rawPortalUrl = String(body.trackingPortalUrl || '').trim();
-    let remoteStatus: { attempted: boolean; ok: boolean; status?: number; error?: string } = {
-      attempted: false,
-      ok: false,
-    };
-
-    if (rawPortalUrl) {
-      try {
-        const parsedPortal = new URL(rawPortalUrl);
-        if (parsedPortal.protocol !== 'https:' || isDisallowedHost(parsedPortal.hostname)) {
-          remoteStatus = {
-            attempted: false,
-            ok: false,
-            error: 'رابط موقع التتبع يجب أن يكون HTTPS عاماً وصالحاً.',
-          };
-        } else {
-          const cleanPath =
-            parsedPortal.pathname === '/' ? '' : parsedPortal.pathname.replace(/\/+$/, '');
-          const endpoint = `${parsedPortal.origin}${cleanPath}/api/track/sync`;
-          const headers: Record<string, string> = {
-            'Content-Type': 'application/json',
-            Accept: 'application/json',
-          };
-          if (authHeader) {
-            headers.Authorization = authHeader;
-          }
-          const envSecret = String(process.env.MIDO_SYNC_SECRET || '').trim();
-          if (envSecret) {
-            headers['x-mido-sync-secret'] = envSecret;
-          }
-
-          const controller = new AbortController();
-          const timer = setTimeout(() => controller.abort(), 8000);
-          try {
-            const upstream = await fetch(endpoint, {
-              method: action === 'delete' ? 'DELETE' : 'POST',
-              headers,
-              redirect: 'manual',
-              body: JSON.stringify(
-                action === 'delete'
-                  ? { action: 'delete', trackingCode: body.trackingCode }
-                  : { orders: orderList }
-              ),
-              signal: controller.signal,
-            });
-            remoteStatus = {
-              attempted: true,
-              ok: upstream.ok,
-              status: upstream.status,
-              ...(upstream.ok ? {} : { error: `Remote portal responded (${upstream.status})` }),
-            };
-          } finally {
-            clearTimeout(timer);
-          }
-        }
-      } catch (err) {
-        remoteStatus = {
-          attempted: true,
-          ok: false,
-          error: err instanceof Error ? err.message : 'Failed to reach remote tracking portal',
-        };
-      }
-    }
-
     res.setHeader('Cache-Control', 'no-store');
-    res.status(localResult.httpStatus).json({
-      ...localResult.body,
-      remote: remoteStatus,
+    res.status(rtdbResult.httpStatus).json({
+      ...rtdbResult.body,
+      syncedCount:
+        'syncedCodes' in rtdbResult.body ? rtdbResult.body.syncedCodes.length : 0,
     });
   });
 

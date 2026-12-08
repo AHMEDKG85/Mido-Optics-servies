@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { InventoryStore } from '../hooks/useInventoryStore';
 import { getInvDict } from '../i18n';
+import { downloadBarcodeLabelsPdf, variantsToPrintableLabels } from '../lib/labelPdf';
 import { InvModel, InvSectionTab, InvVariant } from '../types';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
 import { CategoriesView } from './CategoriesView';
@@ -480,10 +481,29 @@ export const InventoryShell: React.FC<InventoryShellProps> = ({ store, mode, onT
           const created = await store.createModelWithVariants(input);
           setRecentlyCreatedVariants(created.variants);
           setActiveTab('products');
+          let pdfGenerated = false;
+          if (created.variants.length > 0) {
+            try {
+              downloadBarcodeLabelsPdf({
+                items: variantsToPrintableLabels(created.variants),
+                preset: store.settings.labelPreset,
+                labelWidthMm: store.settings.labelWidthMm,
+                labelHeightMm: store.settings.labelHeightMm,
+                showPrice: true,
+              });
+              pdfGenerated = true;
+            } catch {
+              pdfGenerated = false;
+            }
+          }
           onToast(
             lang === 'en'
-              ? `Created ${created.model.name} with ${created.variants.length} barcode(s)`
-              : `تمت إضافة ${created.model.name} وتوليد ${created.variants.length} باركود`
+              ? pdfGenerated
+                ? `Created ${created.model.name} with ${created.variants.length} barcode(s) and downloaded PDF labels`
+                : `Created ${created.model.name} with ${created.variants.length} barcode(s)`
+              : pdfGenerated
+                ? `تمت إضافة ${created.model.name} وتوليد ${created.variants.length} باركود وتحميل ملف PDF تلقائياً`
+                : `تمت إضافة ${created.model.name} وتوليد ${created.variants.length} باركود`
           );
           return created;
         }}
