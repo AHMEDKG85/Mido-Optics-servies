@@ -270,3 +270,94 @@ test('i18n helpers format dates and pickup banners cleanly in AR and EN', () => 
   assert.equal(getPickupStatusBanner('2026-12-07', 4, false, 'ar'), 'جاهزة للاستلام الآن');
   assert.equal(getPickupStatusBanner('2026-12-07', 4, true, 'en'), 'Picked Up');
 });
+
+test('Vercel serverless API handlers execute health, sync, and verify round-trip cleanly', async () => {
+  const { default: healthHandler } = await import('../api/track/health.js');
+  const { default: syncHandler } = await import('../api/track/sync.js');
+  const { default: verifyHandler } = await import('../api/track/verify.js');
+
+  const createMockRes = () => {
+    const headers: Record<string, string> = {};
+    let body = '';
+    const res = {
+      statusCode: 200,
+      setHeader(k: string, v: string) {
+        headers[k.toLowerCase()] = String(v);
+      },
+      end(chunk?: unknown) {
+        if (chunk !== undefined) body += String(chunk);
+      },
+      getHeaders: () => headers,
+      getBody: () => body,
+    };
+    return res;
+  };
+
+  // 1) Health check
+  const healthRes = createMockRes();
+  await healthHandler(
+    { method: 'GET', headers: {} } as never,
+    healthRes as never
+  );
+  assert.equal(healthRes.statusCode, 200);
+  const healthJson = JSON.parse(healthRes.getBody()) as { ok: boolean; service: string };
+  assert.equal(healthJson.ok, true);
+  assert.equal(healthJson.service, 'mido-optics-tracking');
+
+  // 2) Sync + Verify in preview-sandbox mode using MIDO_SYNC_SECRET
+  const prevSecret = process.env.MIDO_SYNC_SECRET;
+  const prevRtdb = process.env.FIREBASE_DATABASE_URL;
+  process.env.MIDO_SYNC_SECRET = 'test-tracking-secret-123';
+  delete process.env.FIREBASE_DATABASE_URL;
+
+  try {
+    const syncRes = createMockRes();
+    await syncHandler(
+      {
+        method: 'POST',
+        headers: {
+          'x-mido-sync-secret': 'test-tracking-secret-123',
+          origin: 'https://mido-optics-servies.vercel.app',
+        },
+        body: {
+          order: {
+            trackingCode: 'MDO-TEST9',
+            pin: '8246',
+            orderDate: '2026-12-07',
+            expectedPickupDate: '2026-12-10',
+            statusIndex: 2,
+            product: { frameName: 'Tom Ford TF5401', lensType: 'BlueCut 1.6' },
+          },
+        },
+      } as never,
+      syncRes as never
+    );
+    assert.equal(syncRes.statusCode, 200);
+    const syncJson = JSON.parse(syncRes.getBody()) as { ok: boolean; syncedCodes: string[] };
+    assert.equal(syncJson.ok, true);
+    assert.deepEqual(syncJson.syncedCodes, ['MDO-TEST9']);
+
+    const verifyRes = createMockRes();
+    await verifyHandler(
+      {
+        method: 'POST',
+        headers: {},
+        body: { trackingCode: 'mdo-test9', pin: '8246' },
+      } as never,
+      verifyRes as never
+    );
+    assert.equal(verifyRes.statusCode, 200);
+    const verifyJson = JSON.parse(verifyRes.getBody()) as {
+      ok: boolean;
+      order?: { orderNumber: string; product: { frameName: string } };
+    };
+    assert.equal(verifyJson.ok, true);
+    assert.equal(verifyJson.order?.orderNumber, 'MDO-TEST9');
+    assert.equal(verifyJson.order?.product.frameName, 'Tom Ford TF5401');
+  } finally {
+    if (prevSecret === undefined) delete process.env.MIDO_SYNC_SECRET;
+    else process.env.MIDO_SYNC_SECRET = prevSecret;
+    if (prevRtdb === undefined) delete process.env.FIREBASE_DATABASE_URL;
+    else process.env.FIREBASE_DATABASE_URL = prevRtdb;
+  }
+});

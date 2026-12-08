@@ -35,9 +35,9 @@ Independent, free-tier customer order-tracking portal built with **React**, **Ta
 
 ## طريقة الرفع على GitHub والربط مع المحل / GitHub Upload & Store Sync
 
-1. ارفع جميع ملفات هذا المجلد (بما فيها مجلد `api/track` الكامل `health.ts` و `verify.ts` و `sync.ts`) إلى المستودع:
+1. تأكد من استبدال الملفات القديمة في المستودع وحذف أي ملفات متبقية من نظام المحل (مثل `server.ts` و `OperationsApp.tsx` و `dist-tracker` و `pnpm-lock.yaml`) ثم ارفع محتويات هذا المجلد بالكامل (بما فيها `api/track` و `server/` و `src/` و `public/` و `vercel.json`) إلى المستودع:
    `https://github.com/AHMEDKG85/mido-optics-tracking`
 2. انشر المشروع على **Vercel** (يعمل تلقائياً عبر `vercel.json`) وتأكد من إضافة متغيرات البيئة أعلاه ونشر قواعد `database.rules.json` في Firebase Realtime Database (`".read": false, ".write": false`).
 3. رابط موقع التتبع مربوط افتراضياً داخل نظام المحل الرئيسي على:
-   `https://mido-optics-servies-czf492mtx-ahmed-b7cd.vercel.app`
+   `https://mido-optics-servies-czf492mtx-ahmed-b7cd.vercel.app` (أو عدّله من الإعدادات داخل برنامج المحل إلى رابط Vercel الجديد لموقع التتبع)
    وعند إضافة أي عميل في نظام المحل، يتم توليد رمز تتبع قصير `MDO-XXXX` وكلمة مرور `PIN` وإرسالهما تلقائياً في رسالة الواتساب وفاتورة الكاشير.

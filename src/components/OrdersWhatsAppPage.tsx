@@ -9,6 +9,7 @@ import {
   Copy,
   Download,
   Image as ImageIcon,
+  KeyRound,
   MessageCircle,
   MessageSquare,
   PackageCheck,
@@ -291,6 +292,42 @@ export const OrdersWhatsAppPage: React.FC<OrdersWhatsAppPageProps> = ({
                   </span>
                 )}
               </p>
+              <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    void handleCopy(
+                      deriveTrackingCode(pendingDispatch.customer),
+                      `تم نسخ رمز التتبع ${deriveTrackingCode(pendingDispatch.customer)}`
+                    )
+                  }
+                  className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-white/90 dark:bg-slate-900/70 px-2.5 py-1 text-xs font-bold text-emerald-900 dark:text-emerald-200 hover:border-[#c9a24b] cursor-pointer"
+                >
+                  <QrCode className="w-3.5 h-3.5 text-[#c9a24b]" />
+                  <span>رمز التتبع:</span>
+                  <span dir="ltr" className="font-mono-num">
+                    {deriveTrackingCode(pendingDispatch.customer)}
+                  </span>
+                </button>
+                {sanitizeTrackingPin(pendingDispatch.customer.trackingPin) && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleCopy(
+                        sanitizeTrackingPin(pendingDispatch.customer.trackingPin),
+                        `تم نسخ كلمة المرور (PIN): ${sanitizeTrackingPin(pendingDispatch.customer.trackingPin)}`
+                      )
+                    }
+                    className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-white/90 dark:bg-slate-900/70 px-2.5 py-1 text-xs font-bold text-emerald-900 dark:text-emerald-200 hover:border-[#c9a24b] cursor-pointer"
+                  >
+                    <KeyRound className="w-3.5 h-3.5 text-[#c9a24b]" />
+                    <span>كلمة المرور (PIN):</span>
+                    <span dir="ltr" className="font-mono-num tracking-widest">
+                      {sanitizeTrackingPin(pendingDispatch.customer.trackingPin)}
+                    </span>
+                  </button>
+                )}
+              </div>
               <p className="text-xs text-slate-700 dark:text-slate-200 mt-1.5 whitespace-pre-line leading-relaxed">
                 {pendingDispatch.message}
               </p>
