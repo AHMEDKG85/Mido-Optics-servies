@@ -298,6 +298,7 @@ export interface PendingWebOrderSyncOp {
 export type NavPage =
   | 'customers'
   | 'orders'
+  | 'inventory'
   | 'web-orders'
   | 'reviews'
   | 'repairs'

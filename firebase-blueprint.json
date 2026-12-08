@@ -924,6 +924,277 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "InvCategory": {
+      "title": "InvCategory",
+      "description": "Optical frame inventory category with soft-delete support.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "nameAr": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "slug": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "sortOrder": { "type": "integer" },
+        "isDefault": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["active", "trashed"] },
+        "deletedAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "name", "nameAr", "slug", "sortOrder", "isDefault", "status", "createdAt", "updatedAt"]
+    },
+    "InvModel": {
+      "title": "InvModel",
+      "description": "Optical frame product model containing SKU, brand, category, size, and soft-delete status (no purchase price).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "sku": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "skuNormalized": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "brand": { "type": "string", "maxLength": 80 },
+        "categoryId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "size": { "type": "string", "maxLength": 40 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "attributesText": { "type": "string", "maxLength": 400 },
+        "imageId": { "type": "string", "maxLength": 64 },
+        "status": { "type": "string", "enum": ["active", "trashed"] },
+        "deletedAtMs": { "type": "number" },
+        "variantCount": { "type": "integer" },
+        "searchText": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "sku", "skuNormalized", "name", "brand", "categoryId", "size", "notes", "status", "variantCount", "searchText", "createdAt", "updatedAt"]
+    },
+    "InvVariant": {
+      "title": "InvVariant",
+      "description": "Color variant of an optical frame model with independent stock quantity, selling price, unique barcode, and low-stock threshold.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "modelId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "colorName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "qty": { "type": "integer" },
+        "price": { "type": "number" },
+        "barcode": { "type": "string", "minLength": 3, "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "lowStockThreshold": { "type": "integer" },
+        "imageId": { "type": "string", "maxLength": 64 },
+        "status": { "type": "string", "enum": ["active", "trashed"] },
+        "deletedAtMs": { "type": "number" },
+        "lastMovementId": { "type": "string", "maxLength": 96 },
+        "sku": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "modelName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "brand": { "type": "string", "maxLength": 80 },
+        "categoryId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "size": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "modelId", "colorName", "qty", "price", "barcode", "lowStockThreshold", "status", "sku", "modelName", "brand", "categoryId", "size", "createdAt", "updatedAt"]
+    },
+    "InvImage": {
+      "title": "InvImage",
+      "description": "Compressed JPEG data URL for an inventory model or variant.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "dataUrl": { "type": "string", "minLength": 1, "maxLength": 200000 },
+        "kind": { "type": "string", "enum": ["model", "variant"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "dataUrl", "kind", "createdAt", "updatedAt"]
+    },
+    "InvBarcode": {
+      "title": "InvBarcode",
+      "description": "Unique barcode registry guaranteeing O(1) scan lookup and zero duplicate barcodes.",
+      "type": "object",
+      "properties": {
+        "barcode": { "type": "string", "minLength": 3, "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "variantId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "modelId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["barcode", "ownerId", "variantId", "modelId", "createdAt", "updatedAt"]
+    },
+    "InvSku": {
+      "title": "InvSku",
+      "description": "Unique SKU registry preventing duplicate product model SKUs.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "skuNormalized": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "modelId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "skuNormalized", "ownerId", "modelId", "createdAt", "updatedAt"]
+    },
+    "InvCounter": {
+      "title": "InvCounter",
+      "description": "Atomic sequential counter for automatic Code 128 barcode generation.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "next": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "next", "createdAt", "updatedAt"]
+    },
+    "InvMovement": {
+      "title": "InvMovement",
+      "description": "Immutable inventory stock movement audit record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 96, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "type": {
+          "type": "string",
+          "enum": ["opening", "purchase_in", "add", "deduct", "adjust", "damaged", "missing", "transfer_out", "transfer_in", "sale_out", "sale_restore", "count_adjust", "restore_backup"]
+        },
+        "variantId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "modelId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "modelName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "colorName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "sku": { "type": "string", "maxLength": 64 },
+        "barcode": { "type": "string", "maxLength": 64 },
+        "qtyBefore": { "type": "integer" },
+        "qtyAfter": { "type": "integer" },
+        "delta": { "type": "integer" },
+        "reason": { "type": "string", "maxLength": 240 },
+        "source": { "type": "string", "enum": ["inventory_website", "mido_app"] },
+        "refType": { "type": "string", "enum": ["manual", "sale", "count", "purchase", "transfer", "backup"] },
+        "refId": { "type": "string", "maxLength": 96 },
+        "createdAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "type", "variantId", "modelId", "modelName", "colorName", "sku", "barcode", "qtyBefore", "qtyAfter", "delta", "reason", "source", "refType", "refId", "createdAtMs", "createdAt"]
+    },
+    "InvSaleLink": {
+      "title": "InvSaleLink",
+      "description": "Idempotent synchronization link between a customer sales invoice and inventory frame variants.",
+      "type": "object",
+      "properties": {
+        "customerId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "lines": { "type": "array" },
+        "state": { "type": "string", "enum": ["pending", "deducted", "cancelled", "shortfall"] },
+        "deductedAtMs": { "type": "number" },
+        "restoredAtMs": { "type": "number" },
+        "cancelReason": { "type": "string", "maxLength": 240 },
+        "shortfallNote": { "type": "string", "maxLength": 240 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["customerId", "ownerId", "lines", "state", "createdAt", "updatedAt"]
+    },
+    "InvPurchase": {
+      "title": "InvPurchase",
+      "description": "Supplier purchase receipt (quantities, supplier, date only — no purchase prices).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "date": { "type": "string", "minLength": 10, "maxLength": 40 },
+        "supplier": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "lines": { "type": "array" },
+        "note": { "type": "string", "maxLength": 400 },
+        "createdAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "date", "supplier", "lines", "note", "createdAtMs", "createdAt", "updatedAt"]
+    },
+    "InvCountSession": {
+      "title": "InvCountSession",
+      "description": "Inventory physical counting session with draft and approved workflow.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "status": { "type": "string", "enum": ["draft", "approved", "cancelled"] },
+        "startedAtMs": { "type": "number" },
+        "approvedAtMs": { "type": "number" },
+        "totalExpected": { "type": "integer" },
+        "totalCounted": { "type": "integer" },
+        "totalShortage": { "type": "integer" },
+        "totalSurplus": { "type": "integer" },
+        "note": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "title", "status", "startedAtMs", "totalExpected", "totalCounted", "totalShortage", "totalSurplus", "note", "createdAt", "updatedAt"]
+    },
+    "InvCountItem": {
+      "title": "InvCountItem",
+      "description": "Per-variant line item in an inventory counting session.",
+      "type": "object",
+      "properties": {
+        "variantId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "sessionId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "modelId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "sku": { "type": "string", "maxLength": 64 },
+        "modelName": { "type": "string", "maxLength": 120 },
+        "colorName": { "type": "string", "maxLength": 60 },
+        "barcode": { "type": "string", "maxLength": 64 },
+        "baseQty": { "type": "integer" },
+        "countedQty": { "type": "integer" },
+        "delta": { "type": "integer" },
+        "updatedAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["variantId", "ownerId", "sessionId", "modelId", "sku", "modelName", "colorName", "barcode", "baseQty", "countedQty", "delta", "updatedAtMs", "createdAt", "updatedAt"]
+    },
+    "InvSettings": {
+      "title": "InvSettings",
+      "description": "Inventory label dimensions, low-stock threshold, and UI settings.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "defaultLowStockThreshold": { "type": "integer" },
+        "labelPreset": { "type": "string", "enum": ["thermal_50x30", "thermal_40x20", "a4_grid", "custom"] },
+        "labelWidthMm": { "type": "number" },
+        "labelHeightMm": { "type": "number" },
+        "language": { "type": "string", "enum": ["ar", "en"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "defaultLowStockThreshold", "labelPreset", "labelWidthMm", "labelHeightMm", "language", "createdAt", "updatedAt"]
+    },
+    "InvBackup": {
+      "title": "InvBackup",
+      "description": "Inventory backup metadata and recovery summary.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "kind": { "type": "string", "enum": ["manual", "auto_daily"] },
+        "createdAtMs": { "type": "number" },
+        "categoriesCount": { "type": "integer" },
+        "modelsCount": { "type": "integer" },
+        "variantsCount": { "type": "integer" },
+        "movementsCount": { "type": "integer" },
+        "totalQty": { "type": "integer" },
+        "hash": { "type": "string", "minLength": 4, "maxLength": 64 },
+        "note": { "type": "string", "maxLength": 240 },
+        "payloadJson": { "type": "string", "maxLength": 750000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "kind", "createdAtMs", "categoriesCount", "modelsCount", "variantsCount", "movementsCount", "totalQty", "hash", "note", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -980,6 +1251,62 @@
         "$ref": "#/entities/WebOrder"
       },
       "description": "Website customer orders synced from the storefront and linked to WhatsApp follow-up, isolated per authenticated shop owner."
+    },
+    "/inv_categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/InvCategory" },
+      "description": "Inventory frame categories isolated per authenticated owner."
+    },
+    "/inv_models/{modelId}": {
+      "schema": { "$ref": "#/entities/InvModel" },
+      "description": "Inventory frame models isolated per authenticated owner."
+    },
+    "/inv_variants/{variantId}": {
+      "schema": { "$ref": "#/entities/InvVariant" },
+      "description": "Inventory color variants with independent stock quantities and barcodes."
+    },
+    "/inv_images/{imageId}": {
+      "schema": { "$ref": "#/entities/InvImage" },
+      "description": "Compressed images for inventory models and variants."
+    },
+    "/inv_barcodes/{barcode}": {
+      "schema": { "$ref": "#/entities/InvBarcode" },
+      "description": "Unique barcode registry for O(1) scan lookups."
+    },
+    "/inv_skus/{skuId}": {
+      "schema": { "$ref": "#/entities/InvSku" },
+      "description": "Unique SKU registry preventing duplicate model SKUs."
+    },
+    "/inv_counters/{counterId}": {
+      "schema": { "$ref": "#/entities/InvCounter" },
+      "description": "Sequential barcode counter per owner."
+    },
+    "/inv_movements/{movementId}": {
+      "schema": { "$ref": "#/entities/InvMovement" },
+      "description": "Immutable stock movement audit log."
+    },
+    "/inv_saleLinks/{customerId}": {
+      "schema": { "$ref": "#/entities/InvSaleLink" },
+      "description": "Idempotent link between customer invoices and inventory variants."
+    },
+    "/inv_purchases/{purchaseId}": {
+      "schema": { "$ref": "#/entities/InvPurchase" },
+      "description": "Quantity-only supplier purchase receipts."
+    },
+    "/inv_counts/{sessionId}": {
+      "schema": { "$ref": "#/entities/InvCountSession" },
+      "description": "Physical inventory counting sessions."
+    },
+    "/inv_counts/{sessionId}/items/{variantId}": {
+      "schema": { "$ref": "#/entities/InvCountItem" },
+      "description": "Individual counted items within a counting session."
+    },
+    "/inv_settings/{userId}": {
+      "schema": { "$ref": "#/entities/InvSettings" },
+      "description": "Inventory module preferences per owner."
+    },
+    "/inv_backups/{backupId}": {
+      "schema": { "$ref": "#/entities/InvBackup" },
+      "description": "Inventory backup metadata and recovery snapshots."
     }
   }
 }

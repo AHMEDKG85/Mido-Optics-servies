@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import {
   AlertTriangle,
@@ -12,9 +12,11 @@ import {
   Glasses,
   MessageCircle,
   MessageSquare,
+  Package,
   Printer,
   RotateCcw,
   X,
+  XCircle,
 } from 'lucide-react';
 import {
   CustomerRecord,
@@ -23,6 +25,7 @@ import {
   ShopSettings,
   USAGE_TYPE_LABELS,
 } from '../types/optics';
+import { InvSaleLink } from '../inventory/types';
 import {
   buildStageWhatsAppDispatch,
   formatArabicDateTime,
@@ -37,10 +40,12 @@ interface OrderDetailModalProps {
   customer: CustomerRecord | null;
   settings: ShopSettings;
   lensInventory: LensInventorySnapshot | null;
+  saleLink?: InvSaleLink;
   onClose: () => void;
   onSetStage: (customerId: string, stage: number) => void;
   onMarkDelivered: (customerId: string) => void;
   onRestoreOrder?: (customerId: string) => void;
+  onCancelSale?: (customerId: string) => void;
   onEditCustomer: (customer: CustomerRecord) => void;
   onOpenInvoice: (customer: CustomerRecord) => void;
   onToast: (msg: string) => void;
@@ -50,15 +55,22 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
   customer,
   settings,
   lensInventory,
+  saleLink,
   onClose,
   onSetStage,
   onMarkDelivered,
   onRestoreOrder,
+  onCancelSale,
   onEditCustomer,
   onOpenInvoice,
   onToast,
 }) => {
   const qrCanvasRef = useRef<HTMLCanvasElement>(null);
+  const [confirmCancelSale, setConfirmCancelSale] = useState(false);
+
+  useEffect(() => {
+    setConfirmCancelSale(false);
+  }, [customer?.id]);
 
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
   const pathname = typeof window !== 'undefined' ? window.location.pathname : '/';
@@ -401,6 +413,78 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
               <span>فاتورة وصورة كاشير</span>
             </button>
           </div>
+
+          {saleLink && saleLink.lines.length > 0 && (
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-700 bg-[#f3f9fd] dark:bg-[#1b3042]/70 p-3.5 space-y-2">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="font-extrabold text-[#8f6c1e] dark:text-[#e8cf8b] inline-flex items-center gap-1.5">
+                  <Package className="w-4 h-4" />
+                  <span>ربط المخزون</span>
+                </span>
+                <span
+                  className={`font-bold ${
+                    saleLink.state === 'deducted'
+                      ? 'text-emerald-700 dark:text-emerald-400'
+                      : saleLink.state === 'cancelled'
+                      ? 'text-slate-500'
+                      : saleLink.state === 'shortfall'
+                      ? 'text-rose-700 dark:text-rose-400'
+                      : 'text-amber-700 dark:text-amber-300'
+                  }`}
+                >
+                  {saleLink.state === 'deducted'
+                    ? 'تم خصم الكمية عند التسليم'
+                    : saleLink.state === 'cancelled'
+                    ? 'تم إلغاء البيع واسترجاع المخزون'
+                    : saleLink.state === 'shortfall'
+                    ? 'نقص رصيد في المخزون'
+                    : 'معلق (يُخصم عند التسليم)'}
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                {saleLink.lines.map((l) => `${l.modelName} · ${l.colorName} ×${l.qty}`).join(' · ')}
+              </p>
+              {saleLink.shortfallNote && (
+                <p className="text-[11px] text-rose-700 dark:text-rose-400 font-semibold">
+                  {saleLink.shortfallNote}
+                </p>
+              )}
+              {onCancelSale && saleLink.state !== 'cancelled' && (
+                <div>
+                  {confirmCancelSale ? (
+                    <div className="flex items-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onCancelSale(customer.id);
+                          setConfirmCancelSale(false);
+                        }}
+                        className="flex-1 min-h-[36px] px-3 rounded-xl bg-rose-600 text-white text-xs font-bold cursor-pointer"
+                      >
+                        تأكيد إلغاء البيع واسترجاع المخزون
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmCancelSale(false)}
+                        className="min-h-[36px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer"
+                      >
+                        تراجع
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmCancelSale(true)}
+                      className="min-h-[36px] px-3 rounded-xl border border-rose-200 dark:border-rose-900 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-400 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <XCircle className="w-3.5 h-3.5" />
+                      <span>إلغاء فاتورة البيع واسترجاع المخزون</span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* QR & WhatsApp Link Section */}
           <div className="rounded-2xl bg-[#f3f9fd] dark:bg-[#1b3042]/70 border border-slate-200 dark:border-slate-700 p-4 text-center space-y-3">

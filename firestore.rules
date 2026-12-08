@@ -320,6 +320,292 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    // --- Inventory Validation Blueprints ---
+    function isValidInvCategory(data, categoryId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'name', 'nameAr', 'slug', 'sortOrder', 'isDefault', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'name', 'nameAr', 'slug', 'sortOrder', 'isDefault', 'status', 'deletedAtMs', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == categoryId && data.id.size() <= 64 && isValidId(data.id)
+        && data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.nameAr is string && data.nameAr.size() >= 1 && data.nameAr.size() <= 80
+        && data.slug is string && data.slug.size() >= 1 && data.slug.size() <= 80
+        && data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 10000
+        && data.isDefault is bool
+        && data.status is string && data.status in ['active', 'trashed']
+        && (!('deletedAtMs' in data) || (data.deletedAtMs is number && data.deletedAtMs >= 0))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInvModel(data, modelId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'sku', 'skuNormalized', 'name', 'brand', 'categoryId',
+          'size', 'notes', 'status', 'variantCount', 'searchText', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'sku', 'skuNormalized', 'name', 'brand', 'categoryId',
+          'size', 'notes', 'attributesText', 'imageId', 'status', 'deletedAtMs',
+          'variantCount', 'searchText', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == modelId && data.id.size() <= 64 && isValidId(data.id)
+        && data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.sku is string && data.sku.size() >= 1 && data.sku.size() <= 64
+        && data.skuNormalized is string && data.skuNormalized.size() >= 1 && data.skuNormalized.size() <= 64
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.brand is string && data.brand.size() <= 80
+        && data.categoryId is string && data.categoryId.size() <= 64 && isValidId(data.categoryId)
+        && data.size is string && data.size.size() <= 40
+        && data.notes is string && data.notes.size() <= 500
+        && (!('attributesText' in data) || (data.attributesText is string && data.attributesText.size() <= 400))
+        && (!('imageId' in data) || (data.imageId is string && data.imageId.size() <= 64 && (data.imageId == '' || isValidId(data.imageId))))
+        && data.status is string && data.status in ['active', 'trashed']
+        && (!('deletedAtMs' in data) || (data.deletedAtMs is number && data.deletedAtMs >= 0))
+        && data.variantCount is int && data.variantCount >= 0 && data.variantCount <= 500
+        && data.searchText is string && data.searchText.size() <= 400
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInvVariant(data, variantId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'modelId', 'colorName', 'qty', 'price', 'barcode',
+          'lowStockThreshold', 'status', 'sku', 'modelName', 'brand', 'categoryId', 'size',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'modelId', 'colorName', 'qty', 'price', 'barcode',
+          'lowStockThreshold', 'imageId', 'status', 'deletedAtMs', 'lastMovementId',
+          'sku', 'modelName', 'brand', 'categoryId', 'size', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == variantId && data.id.size() <= 64 && isValidId(data.id)
+        && data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.modelId is string && data.modelId.size() <= 64 && isValidId(data.modelId)
+        && data.colorName is string && data.colorName.size() >= 1 && data.colorName.size() <= 60
+        && data.qty is int && data.qty >= 0 && data.qty <= 1000000
+        && data.price is number && data.price >= 0 && data.price <= 10000000
+        && data.barcode is string && data.barcode.size() >= 3 && data.barcode.size() <= 64 && isValidId(data.barcode)
+        && data.lowStockThreshold is int && data.lowStockThreshold >= 0 && data.lowStockThreshold <= 100000
+        && (!('imageId' in data) || (data.imageId is string && data.imageId.size() <= 64 && (data.imageId == '' || isValidId(data.imageId))))
+        && data.status is string && data.status in ['active', 'trashed']
+        && (!('deletedAtMs' in data) || (data.deletedAtMs is number && data.deletedAtMs >= 0))
+        && (!('lastMovementId' in data) || (data.lastMovementId is string && data.lastMovementId.size() <= 96))
+        && data.sku is string && data.sku.size() >= 1 && data.sku.size() <= 64
+        && data.modelName is string && data.modelName.size() >= 1 && data.modelName.size() <= 120
+        && data.brand is string && data.brand.size() <= 80
+        && data.categoryId is string && data.categoryId.size() <= 64 && isValidId(data.categoryId)
+        && data.size is string && data.size.size() <= 40
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInvImage(data, imageId) {
+      return data.keys().hasAll(['id', 'ownerId', 'dataUrl', 'kind', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'dataUrl', 'kind', 'createdAt', 'updatedAt'])
+        && data.id is string && data.id == imageId && data.id.size() <= 64 && isValidId(data.id)
+        && data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.dataUrl is string && data.dataUrl.size() >= 1 && data.dataUrl.size() <= 200000
+        && data.kind is string && data.kind in ['model', 'variant']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInvBarcode(data, barcodeId) {
+      return data.keys().hasAll(['barcode', 'ownerId', 'variantId', 'modelId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['barcode', 'ownerId', 'variantId', 'modelId', 'createdAt', 'updatedAt'])
+        && data.barcode is string && data.barcode == barcodeId && data.barcode.size() >= 3 && data.barcode.size() <= 64 && isValidId(data.barcode)
+        && data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.variantId is string && data.variantId.size() <= 64 && isValidId(data.variantId)
+        && data.modelId is string && data.modelId.size() <= 64 && isValidId(data.modelId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInvSku(data, skuId) {
+      return data.keys().hasAll(['id', 'skuNormalized', 'ownerId', 'modelId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'skuNormalized', 'ownerId', 'modelId', 'createdAt', 'updatedAt'])
+        && data.id is string && data.id == skuId && data.id.size() <= 128 && isValidId(data.id)
+        && data.skuNormalized is string && data.skuNormalized.size() >= 1 && data.skuNormalized.size() <= 64
+        && data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.modelId is string && data.modelId.size() <= 64 && isValidId(data.modelId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInvCounter(data, counterId) {
+      return data.keys().hasAll(['id', 'ownerId', 'next', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'next', 'createdAt', 'updatedAt'])
+        && data.id is string && data.id == counterId && data.id.size() <= 128 && isValidId(data.id)
+        && data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.next is int && data.next >= 1 && data.next <= 99999999
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInvMovement(data, movementId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'type', 'variantId', 'modelId', 'modelName', 'colorName',
+          'sku', 'barcode', 'qtyBefore', 'qtyAfter', 'delta', 'reason', 'source',
+          'refType', 'refId', 'createdAtMs', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'type', 'variantId', 'modelId', 'modelName', 'colorName',
+          'sku', 'barcode', 'qtyBefore', 'qtyAfter', 'delta', 'reason', 'source',
+          'refType', 'refId', 'transferPeerVariantId', 'createdAtMs', 'createdAt'
+        ])
+        && data.id is string && data.id == movementId && data.id.size() <= 96 && isValidId(data.id)
+        && data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.type is string && data.type in [
+          'opening', 'purchase_in', 'add', 'deduct', 'adjust', 'damaged', 'missing',
+          'transfer_out', 'transfer_in', 'sale_out', 'sale_restore', 'count_adjust', 'restore_backup'
+        ]
+        && data.variantId is string && data.variantId.size() <= 64 && isValidId(data.variantId)
+        && data.modelId is string && data.modelId.size() <= 64 && isValidId(data.modelId)
+        && data.modelName is string && data.modelName.size() >= 1 && data.modelName.size() <= 120
+        && data.colorName is string && data.colorName.size() >= 1 && data.colorName.size() <= 60
+        && data.sku is string && data.sku.size() <= 64
+        && data.barcode is string && data.barcode.size() <= 64
+        && data.qtyBefore is int && data.qtyBefore >= 0 && data.qtyBefore <= 1000000
+        && data.qtyAfter is int && data.qtyAfter >= 0 && data.qtyAfter <= 1000000
+        && data.delta is int && data.qtyAfter == data.qtyBefore + data.delta
+        && data.reason is string && data.reason.size() <= 240
+        && data.source is string && data.source in ['inventory_website', 'mido_app']
+        && data.refType is string && data.refType in ['manual', 'sale', 'count', 'purchase', 'transfer', 'backup']
+        && data.refId is string && data.refId.size() <= 96
+        && (!('transferPeerVariantId' in data) || (data.transferPeerVariantId is string && data.transferPeerVariantId.size() <= 64))
+        && data.createdAtMs is number && data.createdAtMs >= 0
+        && data.createdAt is timestamp;
+    }
+
+    function isValidInvSaleLink(data, customerId) {
+      return data.keys().hasAll(['customerId', 'ownerId', 'lines', 'state', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'customerId', 'ownerId', 'lines', 'state', 'deductedAtMs', 'restoredAtMs',
+          'cancelReason', 'shortfallNote', 'createdAt', 'updatedAt'
+        ])
+        && data.customerId is string && data.customerId == customerId && data.customerId.size() <= 64 && isValidId(data.customerId)
+        && data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.lines is list && data.lines.size() <= 20
+        && (data.lines.size() == 0 || data.lines[0] is map)
+        && data.state is string && data.state in ['pending', 'deducted', 'cancelled', 'shortfall']
+        && (!('deductedAtMs' in data) || (data.deductedAtMs is number && data.deductedAtMs >= 0))
+        && (!('restoredAtMs' in data) || (data.restoredAtMs is number && data.restoredAtMs >= 0))
+        && (!('cancelReason' in data) || (data.cancelReason is string && data.cancelReason.size() <= 240))
+        && (!('shortfallNote' in data) || (data.shortfallNote is string && data.shortfallNote.size() <= 240))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInvPurchase(data, purchaseId) {
+      return data.keys().hasAll(['id', 'ownerId', 'date', 'supplier', 'lines', 'note', 'createdAtMs', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'date', 'supplier', 'lines', 'note', 'createdAtMs', 'createdAt', 'updatedAt'])
+        && data.id is string && data.id == purchaseId && data.id.size() <= 64 && isValidId(data.id)
+        && data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.date is string && data.date.size() >= 10 && data.date.size() <= 40
+        && data.supplier is string && data.supplier.size() >= 1 && data.supplier.size() <= 120
+        && data.lines is list && data.lines.size() >= 1 && data.lines.size() <= 50 && data.lines[0] is map
+        && data.note is string && data.note.size() <= 400
+        && data.createdAtMs is number && data.createdAtMs >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInvCountSession(data, sessionId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'title', 'status', 'startedAtMs',
+          'totalExpected', 'totalCounted', 'totalShortage', 'totalSurplus', 'note', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'title', 'status', 'startedAtMs', 'approvedAtMs',
+          'totalExpected', 'totalCounted', 'totalShortage', 'totalSurplus', 'note', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == sessionId && data.id.size() <= 64 && isValidId(data.id)
+        && data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.status is string && data.status in ['draft', 'approved', 'cancelled']
+        && data.startedAtMs is number && data.startedAtMs >= 0
+        && (!('approvedAtMs' in data) || (data.approvedAtMs is number && data.approvedAtMs >= 0))
+        && data.totalExpected is int && data.totalExpected >= 0
+        && data.totalCounted is int && data.totalCounted >= 0
+        && data.totalShortage is int && data.totalShortage >= 0
+        && data.totalSurplus is int && data.totalSurplus >= 0
+        && data.note is string && data.note.size() <= 400
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInvCountItem(data, sessionId, variantId) {
+      return data.keys().hasAll([
+          'variantId', 'ownerId', 'sessionId', 'modelId', 'sku', 'modelName', 'colorName',
+          'barcode', 'baseQty', 'countedQty', 'delta', 'updatedAtMs', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'variantId', 'ownerId', 'sessionId', 'modelId', 'sku', 'modelName', 'colorName',
+          'barcode', 'baseQty', 'countedQty', 'delta', 'updatedAtMs', 'createdAt', 'updatedAt'
+        ])
+        && data.variantId is string && data.variantId == variantId && data.variantId.size() <= 64 && isValidId(data.variantId)
+        && data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.sessionId is string && data.sessionId == sessionId && data.sessionId.size() <= 64 && isValidId(data.sessionId)
+        && data.modelId is string && data.modelId.size() <= 64 && isValidId(data.modelId)
+        && data.sku is string && data.sku.size() <= 64
+        && data.modelName is string && data.modelName.size() <= 120
+        && data.colorName is string && data.colorName.size() <= 60
+        && data.barcode is string && data.barcode.size() <= 64
+        && data.baseQty is int && data.baseQty >= 0 && data.baseQty <= 1000000
+        && data.countedQty is int && data.countedQty >= 0 && data.countedQty <= 1000000
+        && data.delta is int && data.delta == data.countedQty - data.baseQty
+        && data.updatedAtMs is number && data.updatedAtMs >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInvSettings(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'defaultLowStockThreshold', 'labelPreset', 'labelWidthMm', 'labelHeightMm',
+          'language', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'defaultLowStockThreshold', 'labelPreset', 'labelWidthMm', 'labelHeightMm',
+          'language', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.defaultLowStockThreshold is int && data.defaultLowStockThreshold >= 0 && data.defaultLowStockThreshold <= 10000
+        && data.labelPreset is string && data.labelPreset in ['thermal_50x30', 'thermal_40x20', 'a4_grid', 'custom']
+        && data.labelWidthMm is number && data.labelWidthMm >= 10 && data.labelWidthMm <= 300
+        && data.labelHeightMm is number && data.labelHeightMm >= 10 && data.labelHeightMm <= 300
+        && data.language is string && data.language in ['ar', 'en']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInvBackup(data, backupId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'kind', 'createdAtMs', 'categoriesCount', 'modelsCount',
+          'variantsCount', 'movementsCount', 'totalQty', 'hash', 'note', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'kind', 'createdAtMs', 'categoriesCount', 'modelsCount',
+          'variantsCount', 'movementsCount', 'totalQty', 'hash', 'note', 'payloadJson', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == backupId && data.id.size() <= 64 && isValidId(data.id)
+        && data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.kind is string && data.kind in ['manual', 'auto_daily']
+        && data.createdAtMs is number && data.createdAtMs >= 0
+        && data.categoriesCount is int && data.categoriesCount >= 0
+        && data.modelsCount is int && data.modelsCount >= 0
+        && data.variantsCount is int && data.variantsCount >= 0
+        && data.movementsCount is int && data.movementsCount >= 0
+        && data.totalQty is int && data.totalQty >= 0
+        && data.hash is string && data.hash.size() >= 4 && data.hash.size() <= 64
+        && data.note is string && data.note.size() <= 240
+        && (!('payloadJson' in data) || (data.payloadJson is string && data.payloadJson.size() <= 750000))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // --- Collection Rules ---
     match /customers/{customerId} {
       allow get: if isSignedIn() && isVerified() && isValidId(customerId) && existing().ownerId == request.auth.uid;
@@ -590,6 +876,349 @@ service cloud.firestore {
     match /test/connection {
       allow get: if true;
       allow list, write: if false;
+    }
+
+    // --- Inventory Collections (inv_*) ---
+    match /inv_categories/{categoryId} {
+      allow get: if isSignedIn() && isVerified() && isValidId(categoryId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && isVerified() && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isSignedIn() && isVerified()
+        && isValidId(categoryId)
+        && isValidInvCategory(incoming(), categoryId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn() && isVerified()
+        && isValidId(categoryId)
+        && existing().ownerId == request.auth.uid
+        && isValidInvCategory(incoming(), categoryId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'nameAr', 'slug', 'sortOrder', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['status', 'deletedAtMs', 'updatedAt'])
+        );
+
+      allow delete: if isSignedIn() && isVerified()
+        && isValidId(categoryId)
+        && existing().ownerId == request.auth.uid
+        && existing().status == 'trashed'
+        && existing().isDefault == false;
+    }
+
+    match /inv_models/{modelId} {
+      allow get: if isSignedIn() && isVerified() && isValidId(modelId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && isVerified() && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isSignedIn() && isVerified()
+        && isValidId(modelId)
+        && isValidInvModel(incoming(), modelId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn() && isVerified()
+        && isValidId(modelId)
+        && existing().ownerId == request.auth.uid
+        && isValidInvModel(incoming(), modelId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['sku', 'skuNormalized', 'name', 'brand', 'categoryId', 'size', 'notes', 'attributesText', 'imageId', 'variantCount', 'searchText', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['categoryId', 'searchText', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['variantCount', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['status', 'deletedAtMs', 'updatedAt'])
+        );
+
+      allow delete: if isSignedIn() && isVerified()
+        && isValidId(modelId)
+        && existing().ownerId == request.auth.uid
+        && existing().status == 'trashed';
+    }
+
+    match /inv_variants/{variantId} {
+      allow get: if isSignedIn() && isVerified() && isValidId(variantId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && isVerified() && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isSignedIn() && isVerified()
+        && isValidId(variantId)
+        && isValidInvVariant(incoming(), variantId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn() && isVerified()
+        && isValidId(variantId)
+        && existing().ownerId == request.auth.uid
+        && isValidInvVariant(incoming(), variantId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().id == existing().id
+        && incoming().modelId == existing().modelId
+        && incoming().barcode == existing().barcode
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['qty', 'lastMovementId', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['colorName', 'price', 'lowStockThreshold', 'imageId', 'sku', 'modelName', 'brand', 'categoryId', 'size', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['categoryId', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['status', 'deletedAtMs', 'updatedAt'])
+        );
+
+      allow delete: if isSignedIn() && isVerified()
+        && isValidId(variantId)
+        && existing().ownerId == request.auth.uid
+        && existing().status == 'trashed';
+    }
+
+    match /inv_images/{imageId} {
+      allow get: if isSignedIn() && isVerified() && isValidId(imageId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && isVerified() && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isSignedIn() && isVerified()
+        && isValidId(imageId)
+        && isValidInvImage(incoming(), imageId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn() && isVerified()
+        && isValidId(imageId)
+        && existing().ownerId == request.auth.uid
+        && isValidInvImage(incoming(), imageId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['dataUrl', 'updatedAt']);
+
+      allow delete: if isSignedIn() && isVerified() && isValidId(imageId) && existing().ownerId == request.auth.uid;
+    }
+
+    match /inv_barcodes/{barcode} {
+      allow get: if isSignedIn() && isVerified() && isValidId(barcode) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && isVerified() && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isSignedIn() && isVerified()
+        && isValidId(barcode)
+        && isValidInvBarcode(incoming(), barcode)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if false;
+      allow delete: if isSignedIn() && isVerified() && isValidId(barcode) && existing().ownerId == request.auth.uid;
+    }
+
+    match /inv_skus/{skuId} {
+      allow get: if isSignedIn() && isVerified() && isValidId(skuId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && isVerified() && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isSignedIn() && isVerified()
+        && isValidId(skuId)
+        && isValidInvSku(incoming(), skuId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if false;
+      allow delete: if isSignedIn() && isVerified() && isValidId(skuId) && existing().ownerId == request.auth.uid;
+    }
+
+    match /inv_counters/{counterId} {
+      allow get: if isSignedIn() && isVerified() && isValidId(counterId) && existing().ownerId == request.auth.uid;
+      allow list: if false;
+
+      allow create: if isSignedIn() && isVerified()
+        && isValidId(counterId)
+        && isValidInvCounter(incoming(), counterId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn() && isVerified()
+        && isValidId(counterId)
+        && existing().ownerId == request.auth.uid
+        && isValidInvCounter(incoming(), counterId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().next >= existing().next
+        && incoming().diff(existing()).affectedKeys().hasOnly(['next', 'updatedAt']);
+
+      allow delete: if false;
+    }
+
+    match /inv_movements/{movementId} {
+      allow get: if isSignedIn() && isVerified() && isValidId(movementId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && isVerified() && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isSignedIn() && isVerified()
+        && isValidId(movementId)
+        && isValidInvMovement(incoming(), movementId)
+        && incoming().createdAt == request.time;
+
+      allow update, delete: if false;
+    }
+
+    match /inv_saleLinks/{customerId} {
+      allow get: if isSignedIn() && isVerified() && isValidId(customerId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && isVerified() && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isSignedIn() && isVerified()
+        && isValidId(customerId)
+        && isValidInvSaleLink(incoming(), customerId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn() && isVerified()
+        && isValidId(customerId)
+        && existing().ownerId == request.auth.uid
+        && existing().state != 'cancelled'
+        && isValidInvSaleLink(incoming(), customerId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().customerId == existing().customerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            existing().state in ['pending', 'shortfall']
+            && incoming().state == 'deducted'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['state', 'deductedAtMs', 'shortfallNote', 'updatedAt'])
+          )
+          || (
+            existing().state in ['pending', 'shortfall']
+            && incoming().state == 'shortfall'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['state', 'shortfallNote', 'updatedAt'])
+          )
+          || (
+            existing().state in ['pending', 'shortfall', 'deducted']
+            && incoming().state == 'cancelled'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['state', 'restoredAtMs', 'cancelReason', 'updatedAt'])
+          )
+          || (
+            existing().state == 'pending'
+            && incoming().state == 'pending'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['lines', 'updatedAt'])
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    match /inv_purchases/{purchaseId} {
+      allow get: if isSignedIn() && isVerified() && isValidId(purchaseId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && isVerified() && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isSignedIn() && isVerified()
+        && isValidId(purchaseId)
+        && isValidInvPurchase(incoming(), purchaseId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update, delete: if false;
+    }
+
+    match /inv_counts/{sessionId} {
+      allow get: if isSignedIn() && isVerified() && isValidId(sessionId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && isVerified() && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isSignedIn() && isVerified()
+        && isValidId(sessionId)
+        && isValidInvCountSession(incoming(), sessionId)
+        && incoming().status == 'draft'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn() && isVerified()
+        && isValidId(sessionId)
+        && existing().ownerId == request.auth.uid
+        && existing().status == 'draft'
+        && isValidInvCountSession(incoming(), sessionId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().id == existing().id
+        && incoming().startedAtMs == existing().startedAtMs
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'totalExpected', 'totalCounted', 'totalShortage', 'totalSurplus', 'note', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['status', 'approvedAtMs', 'totalExpected', 'totalCounted', 'totalShortage', 'totalSurplus', 'note', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+        );
+
+      allow delete: if false;
+
+      match /items/{variantId} {
+        allow get: if isSignedIn() && isVerified()
+          && isValidId(sessionId) && isValidId(variantId)
+          && existing().ownerId == request.auth.uid
+          && get(/databases/$(database)/documents/inv_counts/$(sessionId)).data.ownerId == request.auth.uid;
+        allow list: if isSignedIn() && isVerified()
+          && isValidId(sessionId)
+          && resource.data.ownerId == request.auth.uid
+          && get(/databases/$(database)/documents/inv_counts/$(sessionId)).data.ownerId == request.auth.uid;
+
+        allow create: if isSignedIn() && isVerified()
+          && isValidId(sessionId) && isValidId(variantId)
+          && isValidInvCountItem(incoming(), sessionId, variantId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && getAfter(/databases/$(database)/documents/inv_counts/$(sessionId)).data.ownerId == request.auth.uid
+          && getAfter(/databases/$(database)/documents/inv_counts/$(sessionId)).data.status == 'draft';
+
+        allow update: if isSignedIn() && isVerified()
+          && isValidId(sessionId) && isValidId(variantId)
+          && existing().ownerId == request.auth.uid
+          && get(/databases/$(database)/documents/inv_counts/$(sessionId)).data.ownerId == request.auth.uid
+          && get(/databases/$(database)/documents/inv_counts/$(sessionId)).data.status == 'draft'
+          && isValidInvCountItem(incoming(), sessionId, variantId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().sessionId == existing().sessionId
+          && incoming().variantId == existing().variantId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['countedQty', 'delta', 'updatedAtMs', 'updatedAt']);
+
+        allow delete: if false;
+      }
+    }
+
+    match /inv_settings/{userId} {
+      allow get: if isSignedIn() && isVerified() && isValidId(userId) && userId == request.auth.uid;
+      allow list: if false;
+
+      allow create: if isSignedIn() && isVerified()
+        && isValidId(userId)
+        && userId == request.auth.uid
+        && isValidInvSettings(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn() && isVerified()
+        && isValidId(userId)
+        && userId == request.auth.uid
+        && isValidInvSettings(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'defaultLowStockThreshold', 'labelPreset', 'labelWidthMm', 'labelHeightMm', 'language', 'updatedAt'
+        ]);
+
+      allow delete: if false;
+    }
+
+    match /inv_backups/{backupId} {
+      allow get: if isSignedIn() && isVerified() && isValidId(backupId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && isVerified() && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isSignedIn() && isVerified()
+        && isValidId(backupId)
+        && isValidInvBackup(incoming(), backupId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if false;
+      allow delete: if isSignedIn() && isVerified() && isValidId(backupId) && existing().ownerId == request.auth.uid;
     }
   }
 }

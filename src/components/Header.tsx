@@ -7,6 +7,7 @@ import {
   Glasses,
   Menu,
   MessageCircle,
+  Package,
   Plus,
   Send,
   Settings,
@@ -25,6 +26,7 @@ interface HeaderProps {
   shopName: string;
   syncIssuesCount?: number;
   unreadReviewsCount?: number;
+  inventoryLowStockCount?: number;
 }
 
 interface NavItemDef {
@@ -39,6 +41,7 @@ interface NavItemDef {
 const PRIMARY_NAV_ITEMS: NavItemDef[] = [
   { id: 'customers', label: 'العملاء', shortLabel: 'العملاء', icon: Users },
   { id: 'orders', label: 'متابعة وواتساب', shortLabel: 'الطلبات', icon: Send },
+  { id: 'inventory', label: 'المخزون', shortLabel: 'المخزون', icon: Package },
 ];
 
 const MENU_NAV_ITEMS: NavItemDef[] = [
@@ -107,6 +110,7 @@ export const Header: React.FC<HeaderProps> = ({
   shopName,
   syncIssuesCount = 0,
   unreadReviewsCount = 0,
+  inventoryLowStockCount = 0,
 }) => {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuContainerRef = useRef<HTMLDivElement | null>(null);
@@ -176,6 +180,7 @@ export const Header: React.FC<HeaderProps> = ({
                 const Icon = item.icon;
                 const isActive = activePage === item.id;
                 const showReviewsBadge = item.id === 'reviews' && unreadReviewsCount > 0;
+                const showLowStockBadge = item.id === 'inventory' && inventoryLowStockCount > 0;
                 return (
                   <a
                     key={item.id}
@@ -196,6 +201,14 @@ export const Header: React.FC<HeaderProps> = ({
                     {showReviewsBadge && (
                       <span className="min-w-[18px] h-[18px] px-1 rounded-md bg-amber-600 text-white text-[10px] font-extrabold inline-flex items-center justify-center tabular-nums">
                         {unreadReviewsCount > 99 ? '99+' : unreadReviewsCount}
+                      </span>
+                    )}
+                    {showLowStockBadge && (
+                      <span
+                        title="تنبيهات انخفاض المخزون"
+                        className="min-w-[18px] h-[18px] px-1 rounded-md bg-amber-600 text-white text-[10px] font-extrabold inline-flex items-center justify-center tabular-nums"
+                      >
+                        {inventoryLowStockCount > 99 ? '99+' : inventoryLowStockCount}
                       </span>
                     )}
                   </a>
@@ -336,7 +349,7 @@ export const Header: React.FC<HeaderProps> = ({
         aria-label="التنقل السريع"
         className="md:hidden fixed bottom-0 left-0 right-0 z-40 border-t border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-[#101c28]/95 backdrop-blur-md pb-[env(safe-area-inset-bottom,0px)]"
       >
-        <div className="grid grid-cols-3 h-14 px-1">
+        <div className="grid grid-cols-4 h-14 px-1">
           {PRIMARY_NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const isActive = activePage === item.id;
@@ -352,7 +365,14 @@ export const Header: React.FC<HeaderProps> = ({
                     : 'text-slate-500 dark:text-slate-400 font-medium'
                 }`}
               >
-                <Icon className="w-4 h-4 shrink-0" />
+                <span className="relative inline-flex">
+                  <Icon className="w-4 h-4 shrink-0" />
+                  {item.id === 'inventory' && inventoryLowStockCount > 0 && (
+                    <span className="absolute -top-1.5 -left-2.5 min-w-[15px] h-[15px] px-1 rounded-md bg-amber-600 text-white text-[9px] font-extrabold inline-flex items-center justify-center tabular-nums">
+                      {inventoryLowStockCount > 99 ? '99+' : inventoryLowStockCount}
+                    </span>
+                  )}
+                </span>
                 <span className="text-[10px] leading-tight whitespace-nowrap">
                   {item.shortLabel}
                 </span>

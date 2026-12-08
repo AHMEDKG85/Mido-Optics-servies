@@ -26,6 +26,9 @@ import { CustomerTrackView } from './components/CustomerTrackView';
 import { CustomerInput, RepairInput, useOpticsStore } from './hooks/useOpticsStore';
 import { useLensInventory } from './hooks/useLensInventory';
 import { usePickupNotifications } from './hooks/usePickupNotifications';
+import { useInventoryStore } from './inventory/hooks/useInventoryStore';
+import { InventorySection } from './inventory/InventorySection';
+import { InvSaleLine } from './inventory/types';
 import firebaseConfig from '../firebase-applet-config.json';
 import { signInWithGoogle, signOutUser } from './lib/firebase';
 import {
@@ -65,6 +68,7 @@ function parseHashRoute(hash: string): { page: AppPage; trackToken: string | nul
   }
   if (
     clean === 'orders' ||
+    clean === 'inventory' ||
     clean === 'reviews' ||
     clean === 'repairs' ||
     clean === 'repair-orders' ||
@@ -147,6 +151,11 @@ function MidoOpticsApp() {
   const knownFeedbackTokensRef = useRef<Set<string> | null>(null);
 
   const lensBridge = useLensInventory();
+  const inventoryStore = useInventoryStore('mido_app');
+
+  const saleLinksByCustomerId = new Map(
+    inventoryStore.saleLinks.map((link) => [link.customerId, link])
+  );
 
   // Apply theme class cleanly on <html>
   useEffect(() => {
@@ -407,8 +416,11 @@ function MidoOpticsApp() {
     setFormOpen(true);
   };
 
-  const handleSaveCustomer = (input: CustomerInput) => {
+  const handleSaveCustomer = (input: CustomerInput, inventoryLines?: InvSaleLine[]) => {
     const { record, isNew } = store.saveCustomer(input);
+    if (inventoryLines !== undefined) {
+      void inventoryStore.upsertSaleLink(record.id, inventoryLines).catch(() => {});
+    }
     setFormOpen(false);
     setEditingCustomer(null);
 
@@ -477,6 +489,18 @@ function MidoOpticsApp() {
   const handleMarkDelivered = (customerId: string) => {
     const updated = store.markCustomerDelivered(customerId);
     if (!updated) return;
+    void inventoryStore
+      .deductSaleForCustomer(customerId)
+      .then((res) => {
+        if (res.status === 'deducted') {
+          showToast(`تم تسليم ${updated.name} وخصم الشمبر من المخزون تلقائياً`);
+        } else if (res.status === 'shortfall' && res.message) {
+          showToast(res.message);
+        } else if (res.status === 'queued' && res.message) {
+          showToast(res.message);
+        }
+      })
+      .catch(() => {});
     if (pendingDispatch?.customer.id === customerId) {
       setPendingDispatch(null);
     }
@@ -502,6 +526,31 @@ function MidoOpticsApp() {
     showToast(
       `تم استلام نظارة ${updated.name} وتجهيز رسالة تقييم الخدمة والنظارة لإرسالها عبر واتساب`
     );
+  };
+
+  const handleCancelSale = (customerId: string) => {
+    void inventoryStore
+      .cancelSaleForCustomer(customerId, 'إلغاء فاتورة البيع')
+      .then((res) => {
+        if (res.status === 'restored') {
+          showToast('تم إلغاء فاتورة البيع واسترجاع الشمبر للمخزون');
+        } else if (res.status === 'cancelled_pending') {
+          showToast('تم إلغاء ربط الفاتورة بالمخزون');
+        } else if (res.status === 'already_cancelled') {
+          showToast('هذه الفاتورة ملغاة مسبقاً');
+        }
+      })
+      .catch((err) => showToast(err instanceof Error ? err.message : 'تعذر إلغاء البيع'));
+  };
+
+  const handleCancelSaleAndDeleteCustomer = (customerId: string) => {
+    void inventoryStore
+      .cancelSaleForCustomer(customerId, 'إلغاء فاتورة البيع وحذف السجل')
+      .then(() => {
+        store.deleteCustomer(customerId);
+        showToast('تم إلغاء البيع واسترجاع المخزون وحذف سجل العميل');
+      })
+      .catch((err) => showToast(err instanceof Error ? err.message : 'تعذر الإلغاء'));
   };
 
   const handleRestoreOrder = (customerId: string) => {
@@ -674,6 +723,7 @@ function MidoOpticsApp() {
           shopName={store.settings.shopName}
           syncIssuesCount={store.syncErrorLogs.length + store.pendingCount}
           unreadReviewsCount={unreadReviewsCount}
+          inventoryLowStockCount={inventoryStore.lowStockAlerts.length}
         />
 
         <SyncToolbar
@@ -1051,9 +1101,11 @@ function MidoOpticsApp() {
           {routeState.page === 'customers' && (
             <CustomersPage
               customers={store.customers}
+              saleLinksByCustomerId={saleLinksByCustomerId}
               onAddCustomer={handleOpenAdd}
               onEditCustomer={handleOpenEdit}
               onDeleteCustomer={store.deleteCustomer}
+              onCancelSaleAndDeleteCustomer={handleCancelSaleAndDeleteCustomer}
               onChangeStage={handleAdvanceStage}
               onOpenOrder={(c) => {
                 if (store.settings.autoWhatsApp) {
@@ -1071,6 +1123,10 @@ function MidoOpticsApp() {
               onLoadSampleData={store.loadSampleData}
               onToast={showToast}
             />
+          )}
+
+          {routeState.page === 'inventory' && (
+            <InventorySection store={inventoryStore} onToast={showToast} />
           )}
 
           {routeState.page === 'orders' && (
@@ -1237,6 +1293,11 @@ function MidoOpticsApp() {
           editingCustomer={editingCustomer}
           lensInventory={lensBridge.inventory}
           priceItems={store.priceItems}
+          inventoryVariants={inventoryStore.activeVariants}
+          inventoryImages={inventoryStore.imageMap}
+          existingSaleLink={
+            editingCustomer ? saleLinksByCustomerId.get(editingCustomer.id) : undefined
+          }
           onOpenPriceList={() => {
             setFormOpen(false);
             setEditingCustomer(null);
@@ -1265,10 +1326,14 @@ function MidoOpticsApp() {
           customer={orderModalCustomer}
           settings={store.settings}
           lensInventory={lensBridge.inventory}
+          saleLink={
+            orderModalCustomer ? saleLinksByCustomerId.get(orderModalCustomer.id) : undefined
+          }
           onClose={() => setOrderModalCustomerId(null)}
           onSetStage={handleAdvanceStage}
           onMarkDelivered={handleMarkDelivered}
           onRestoreOrder={handleRestoreOrder}
+          onCancelSale={handleCancelSale}
           onEditCustomer={(c) => {
             setOrderModalCustomerId(null);
             handleOpenEdit(c);

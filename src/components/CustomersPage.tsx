@@ -13,6 +13,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { CustomerRecord, ORDER_STAGES, USAGE_TYPE_LABELS } from '../types/optics';
+import { InvSaleLink } from '../inventory/types';
 import {
   calculateRemaining,
   formatArabicBirthday,
@@ -24,9 +25,11 @@ import { deriveTrackingCode, sanitizeTrackingPin } from '../utils/trackingSync';
 
 interface CustomersPageProps {
   customers: CustomerRecord[];
+  saleLinksByCustomerId?: Map<string, InvSaleLink>;
   onAddCustomer: () => void;
   onEditCustomer: (customer: CustomerRecord) => void;
   onDeleteCustomer: (id: string) => void;
+  onCancelSaleAndDeleteCustomer?: (id: string) => void;
   onChangeStage: (customerId: string, nextStage: number) => void;
   onOpenOrder: (customer: CustomerRecord) => void;
   onOpenInvoice: (customer: CustomerRecord) => void;
@@ -37,9 +40,11 @@ interface CustomersPageProps {
 
 export const CustomersPage: React.FC<CustomersPageProps> = ({
   customers,
+  saleLinksByCustomerId,
   onAddCustomer,
   onEditCustomer,
   onDeleteCustomer,
+  onCancelSaleAndDeleteCustomer,
   onChangeStage,
   onOpenOrder,
   onOpenInvoice,
@@ -49,6 +54,8 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({
 }) => {
   const [query, setQuery] = useState('');
   const [armedDeleteId, setArmedDeleteId] = useState<string | null>(null);
+  const [deductedDeleteChoiceCustomer, setDeductedDeleteChoiceCustomer] =
+    useState<CustomerRecord | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -101,6 +108,12 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({
   };
 
   const handleDeleteClick = (id: string) => {
+    const link = saleLinksByCustomerId?.get(id);
+    if (link && link.state === 'deducted') {
+      const cust = customers.find((c) => c.id === id) || null;
+      setDeductedDeleteChoiceCustomer(cust);
+      return;
+    }
     if (armedDeleteId === id) {
       onDeleteCustomer(id);
       setArmedDeleteId(null);
@@ -597,6 +610,60 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({
             })}
           </div>
         </>
+      )}
+
+      {deductedDeleteChoiceCustomer && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="خيارات حذف عميل مرتبط بالمخزون"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-sm p-4"
+          onClick={() => setDeductedDeleteChoiceCustomer(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-3xl bg-white dark:bg-[#15232f] border border-slate-200 dark:border-slate-800 shadow-2xl p-5 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="text-base font-extrabold text-slate-900 dark:text-white">
+              حذف العميل: {deductedDeleteChoiceCustomer.name}
+            </h3>
+            <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+              هذا الطلب تم تسليمه وخصم شمبره من المخزون. حذف سجل العميل وحده لا يسترجع المخزون تلقائياً. اختر الإجراء المطلوب:
+            </p>
+            <div className="space-y-2">
+              {onCancelSaleAndDeleteCustomer && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onCancelSaleAndDeleteCustomer(deductedDeleteChoiceCustomer.id);
+                    setDeductedDeleteChoiceCustomer(null);
+                  }}
+                  className="w-full min-h-[42px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+                >
+                  إلغاء البيع واسترجاع المخزون ثم حذف السجل
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  onDeleteCustomer(deductedDeleteChoiceCustomer.id);
+                  setDeductedDeleteChoiceCustomer(null);
+                  onToast('تم حذف سجل العميل فقط بدون استرجاع المخزون');
+                }}
+                className="w-full min-h-[42px] px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer"
+              >
+                حذف سجل العميل فقط (بدون استرجاع المخزون)
+              </button>
+              <button
+                type="button"
+                onClick={() => setDeductedDeleteChoiceCustomer(null)}
+                className="w-full min-h-[40px] px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer"
+              >
+                تراجع
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </section>
   );

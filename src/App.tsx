@@ -6,6 +6,9 @@ const Operations = lazy(() => import('./OperationsApp').then((module) => ({ defa
 const StandaloneTracking = lazy(() =>
   import('./tracking/TrackingApp').then((module) => ({ default: module.TrackingApp }))
 );
+const StandaloneInventory = lazy(() =>
+  import('./inventory/InventoryApp').then((module) => ({ default: module.InventoryApp }))
+);
 
 function AppSurface() {
   const path = window.location.pathname.replace(/^\/MidoOpticWeb(?=\/|$)/, '') || '/';
@@ -19,9 +22,19 @@ function AppSurface() {
     path.startsWith('/shop/') ||
     path === '/shop-admin' ||
     path.startsWith('/shop-admin/');
+  const isInventoryPortal =
+    path === '/inventory' || path.startsWith('/inventory/');
   return (
     <Suspense fallback={<div className="min-h-screen grid place-items-center text-sm text-slate-500">mido optics</div>}>
-      {isTrackingPortal ? <StandaloneTracking /> : isStorefront ? <Storefront /> : <Operations />}
+      {isTrackingPortal ? (
+        <StandaloneTracking />
+      ) : isStorefront ? (
+        <Storefront />
+      ) : isInventoryPortal ? (
+        <StandaloneInventory />
+      ) : (
+        <Operations />
+      )}
     </Suspense>
   );
 }

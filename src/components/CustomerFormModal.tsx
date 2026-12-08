@@ -1,7 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Calendar, Check, Glasses, Phone, Tag, User, X } from 'lucide-react';
+import { Calendar, Camera, Check, Glasses, Minus, Package, Phone, Plus, Tag, Trash2, User, X } from 'lucide-react';
 import { CustomerRecord, LensInventorySnapshot, PriceItem, UsageType } from '../types/optics';
 import { CustomerInput } from '../hooks/useOpticsStore';
+import { InvSaleLine, InvSaleLink, InvVariant } from '../inventory/types';
+import { buildSaleLinesFromVariantSelection } from '../inventory/lib/saleIntegration';
+import { BarcodeScannerModal } from '../inventory/components/BarcodeScannerModal';
 import { compressFramePhotoFile } from '../utils/image';
 import {
   calculateAutoTotal,
@@ -15,9 +18,12 @@ interface CustomerFormModalProps {
   editingCustomer: CustomerRecord | null;
   lensInventory: LensInventorySnapshot | null;
   priceItems: PriceItem[];
+  inventoryVariants?: InvVariant[];
+  inventoryImages?: Map<string, string>;
+  existingSaleLink?: InvSaleLink;
   onOpenPriceList?: () => void;
   onClose: () => void;
-  onSave: (input: CustomerInput) => void;
+  onSave: (input: CustomerInput, inventoryLines?: InvSaleLine[]) => void;
   onToast: (msg: string) => void;
 }
 
@@ -26,6 +32,9 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
   editingCustomer,
   lensInventory,
   priceItems,
+  inventoryVariants = [],
+  inventoryImages,
+  existingSaleLink,
   onOpenPriceList,
   onClose,
   onSave,
@@ -52,10 +61,24 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
   const [usageType, setUsageType] = useState<UsageType>('');
   const [clockText, setClockText] = useState('');
   const [photoFromPriceList, setPhotoFromPriceList] = useState(false);
+  const [selectedInvLines, setSelectedInvLines] = useState<Array<{ variant: InvVariant; qty: number }>>([]);
+  const [invScannerOpen, setInvScannerOpen] = useState(false);
 
   useEffect(() => {
     if (!isOpen) return;
     setPhotoFromPriceList(false);
+    setInvScannerOpen(false);
+    if (existingSaleLink && existingSaleLink.lines.length > 0) {
+      const restored = existingSaleLink.lines
+        .map((line) => {
+          const found = inventoryVariants.find((v) => v.id === line.variantId);
+          return found ? { variant: found, qty: line.qty } : null;
+        })
+        .filter((x): x is { variant: InvVariant; qty: number } => x !== null);
+      setSelectedInvLines(restored);
+    } else {
+      setSelectedInvLines([]);
+    }
     if (editingCustomer) {
       setName(editingCustomer.name);
       setPhone(editingCustomer.phone);
@@ -240,6 +263,53 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
     onToast(`تمت إضافة «${picked.name}» (${picked.price} ج.م)`);
   };
 
+    const applyInventorySelection = (nextLines: Array<{ variant: InvVariant; qty: number }>) => {
+    setSelectedInvLines(nextLines);
+    if (nextLines.length === 0) return;
+    const summaryLabel = nextLines
+      .map((s) => `${s.variant.modelName} (${s.variant.colorName})${s.qty > 1 ? ` ×${s.qty}` : ''}`)
+      .join(' + ')
+      .slice(0, 120);
+    const sumPrice = nextLines.reduce((acc, s) => acc + (Number(s.variant.price) || 0) * s.qty, 0);
+    setFrame(summaryLabel);
+    if (sumPrice > 0) {
+      const priceStr = String(Math.round(sumPrice * 100) / 100);
+      setFramePrice(priceStr);
+      setTotal(String(calculateAutoTotal(priceStr, lensPrice)));
+    }
+    const firstImgId = nextLines[0]?.variant.imageId;
+    const firstImgUrl = firstImgId && inventoryImages ? inventoryImages.get(firstImgId) : undefined;
+    if (firstImgUrl && (!photo || photoFromPriceList)) {
+      setPhoto(firstImgUrl);
+      setPhotoFromPriceList(true);
+    }
+  };
+
+  const handleAddInventoryVariant = (variantId: string) => {
+    if (!variantId) return;
+    const v = inventoryVariants.find((item) => item.id === variantId);
+    if (!v) return;
+    const existing = selectedInvLines.find((s) => s.variant.id === v.id);
+    const next = existing
+      ? selectedInvLines.map((s) => (s.variant.id === v.id ? { ...s, qty: s.qty + 1 } : s))
+      : [...selectedInvLines, { variant: v, qty: 1 }];
+    applyInventorySelection(next);
+    onToast(`تم ربط الشمبر من المخزون: ${v.modelName} (${v.colorName})`);
+  };
+
+  const handleInventoryBarcodeDetected = (code: string) => {
+    setInvScannerOpen(false);
+    const clean = code.trim().toUpperCase();
+    const matched = inventoryVariants.find(
+      (v) => v.barcode.toUpperCase() === clean || v.sku.toUpperCase() === clean
+    );
+    if (!matched) {
+      onToast(`لا يوجد شمبر نشط في المخزون بهذا الباركود: ${clean}`);
+      return;
+    }
+    handleAddInventoryVariant(matched.id);
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const trimmedName = name.trim();
@@ -248,25 +318,33 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
       return;
     }
 
-    onSave({
-      id: editingCustomer?.id,
-      name: trimmedName,
-      phone: phone.trim(),
-      frame: frame.trim(),
-      lens: lens.trim(),
-      framePrice: Math.max(0, Number(framePrice) || 0),
-      lensPrice: Math.max(0, Number(lensPrice) || 0),
-      total: Math.max(0, Number(total) || 0),
-      paid: Math.max(0, Number(paid) || 0),
-      photo,
-      r: [rs.trim() || '-', rc.trim() || '-', ra.trim() || '-'],
-      l: [ls.trim() || '-', lc.trim() || '-', la.trim() || '-'],
-      add: addPower.trim(),
-      ipd: ipd.trim(),
-      birthday: birthday.trim(),
-      usageType,
-      pickupDate: editingCustomer?.pickupDate || '',
-    });
+    const saleLines =
+      selectedInvLines.length > 0 || existingSaleLink?.state === 'pending'
+        ? buildSaleLinesFromVariantSelection(selectedInvLines)
+        : undefined;
+
+    onSave(
+      {
+        id: editingCustomer?.id,
+        name: trimmedName,
+        phone: phone.trim(),
+        frame: frame.trim(),
+        lens: lens.trim(),
+        framePrice: Math.max(0, Number(framePrice) || 0),
+        lensPrice: Math.max(0, Number(lensPrice) || 0),
+        total: Math.max(0, Number(total) || 0),
+        paid: Math.max(0, Number(paid) || 0),
+        photo,
+        r: [rs.trim() || '-', rc.trim() || '-', ra.trim() || '-'],
+        l: [ls.trim() || '-', lc.trim() || '-', la.trim() || '-'],
+        add: addPower.trim(),
+        ipd: ipd.trim(),
+        birthday: birthday.trim(),
+        usageType,
+        pickupDate: editingCustomer?.pickupDate || '',
+      },
+      saleLines
+    );
   };
 
   return (
@@ -380,6 +458,116 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
                       ))}
                     </select>
                   </>
+                )}
+                {inventoryVariants.length > 0 && (
+                  <div className="mt-2 rounded-xl border border-[#c9a24b]/50 bg-[#fbf6ea] dark:bg-[#1a2936] p-2.5 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-bold text-[#8f6c1e] dark:text-[#e8cf8b] inline-flex items-center gap-1">
+                        <Package className="w-3.5 h-3.5" />
+                        <span>ربط شمبر من المخزون (اختياري)</span>
+                      </span>
+                      {existingSaleLink?.state !== 'deducted' && (
+                        <button
+                          type="button"
+                          onClick={() => setInvScannerOpen(true)}
+                          className="text-[11px] font-bold text-[#8f6c1e] dark:text-[#e8cf8b] inline-flex items-center gap-1 cursor-pointer hover:underline"
+                        >
+                          <Camera className="w-3 h-3" />
+                          <span>مسح باركود</span>
+                        </button>
+                      )}
+                    </div>
+                    {existingSaleLink?.state === 'deducted' ? (
+                      <p className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+                        تم خصم الشمبر المرتبط من المخزون عند التسليم ({existingSaleLink.lines.map((l) => `${l.modelName} ${l.colorName} ×${l.qty}`).join(' · ')})
+                      </p>
+                    ) : existingSaleLink?.state === 'cancelled' ? (
+                      <p className="text-[11px] font-semibold text-slate-500">
+                        تم إلغاء ربط المخزون لهذه الفاتورة واسترجاع الكمية.
+                      </p>
+                    ) : (
+                      <>
+                        <select
+                          aria-label="اختيار شمبر من المخزون"
+                          value=""
+                          onChange={(e) => handleAddInventoryVariant(e.target.value)}
+                          className="w-full min-h-[36px] px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0d1722] text-xs font-semibold"
+                        >
+                          <option value="">— اختر شمبر/لون من المخزون للخصم عند التسليم —</option>
+                          {inventoryVariants.map((v) => (
+                            <option key={v.id} value={v.id}>
+                              {v.modelName} · {v.colorName} ({v.sku} · متوفر {v.qty} · {v.price} ج.م)
+                            </option>
+                          ))}
+                        </select>
+                        {selectedInvLines.length > 0 && (
+                          <div className="space-y-1">
+                            {selectedInvLines.map((sel) => (
+                              <div
+                                key={sel.variant.id}
+                                className="flex items-center justify-between gap-2 text-[11px] bg-white dark:bg-[#0d1722] rounded-lg px-2 py-1 border border-slate-200 dark:border-slate-700"
+                              >
+                                <span className="font-bold truncate">
+                                  {sel.variant.modelName} · {sel.variant.colorName}
+                                </span>
+                                <div className="flex items-center gap-1 shrink-0">
+                                  <button
+                                    type="button"
+                                    aria-label={`إنقاص كمية ${sel.variant.modelName} ${sel.variant.colorName}`}
+                                    onClick={() =>
+                                      applyInventorySelection(
+                                        selectedInvLines
+                                          .map((s) =>
+                                            s.variant.id === sel.variant.id
+                                              ? { ...s, qty: s.qty - 1 }
+                                              : s
+                                          )
+                                          .filter((s) => s.qty > 0)
+                                      )
+                                    }
+                                    className="w-5 h-5 rounded border border-slate-200 dark:border-slate-700 grid place-items-center cursor-pointer"
+                                  >
+                                    <Minus className="w-3 h-3" />
+                                  </button>
+                                  <span className="font-bold tabular-nums px-1">{sel.qty}</span>
+                                  <button
+                                    type="button"
+                                    aria-label={`زيادة كمية ${sel.variant.modelName} ${sel.variant.colorName}`}
+                                    onClick={() =>
+                                      applyInventorySelection(
+                                        selectedInvLines.map((s) =>
+                                          s.variant.id === sel.variant.id
+                                            ? { ...s, qty: s.qty + 1 }
+                                            : s
+                                        )
+                                      )
+                                    }
+                                    className="w-5 h-5 rounded border border-slate-200 dark:border-slate-700 grid place-items-center cursor-pointer"
+                                  >
+                                    <Plus className="w-3 h-3" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    aria-label={`إزالة ${sel.variant.modelName} ${sel.variant.colorName}`}
+                                    onClick={() =>
+                                      applyInventorySelection(
+                                        selectedInvLines.filter(
+                                          (s) => s.variant.id !== sel.variant.id
+                                        )
+                                      )
+                                    }
+                                    className="w-5 h-5 rounded text-rose-600 grid place-items-center cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                  </button>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </div>
                 )}
               </div>
 
@@ -778,6 +966,12 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
           </div>
         </form>
       </div>
+      <BarcodeScannerModal
+        isOpen={invScannerOpen}
+        lang="ar"
+        onDetected={handleInventoryBarcodeDetected}
+        onClose={() => setInvScannerOpen(false)}
+      />
     </div>
   );
 };
