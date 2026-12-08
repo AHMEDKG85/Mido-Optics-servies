@@ -1,11 +1,16 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Calendar, Camera, Check, Glasses, Minus, Package, Phone, Plus, Tag, Trash2, User, X } from 'lucide-react';
+import { Calendar, Camera, Check, Glasses, KeyRound, Minus, Package, Phone, Plus, RefreshCw, Tag, Trash2, User, X } from 'lucide-react';
 import { CustomerRecord, LensInventorySnapshot, PriceItem, UsageType } from '../types/optics';
 import { CustomerInput } from '../hooks/useOpticsStore';
 import { InvSaleLine, InvSaleLink, InvVariant } from '../inventory/types';
 import { buildSaleLinesFromVariantSelection } from '../inventory/lib/saleIntegration';
 import { BarcodeScannerModal } from '../inventory/components/BarcodeScannerModal';
 import { compressFramePhotoFile } from '../utils/image';
+import {
+  deriveTrackingCode,
+  generateTrackingPin,
+  sanitizeTrackingPin,
+} from '../utils/trackingSync';
 import {
   calculateAutoTotal,
   calculateRemaining,
@@ -21,6 +26,7 @@ interface CustomerFormModalProps {
   inventoryVariants?: InvVariant[];
   inventoryImages?: Map<string, string>;
   existingSaleLink?: InvSaleLink;
+  initialInventoryVariant?: InvVariant | null;
   onOpenPriceList?: () => void;
   onClose: () => void;
   onSave: (input: CustomerInput, inventoryLines?: InvSaleLine[]) => void;
@@ -35,6 +41,7 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
   inventoryVariants = [],
   inventoryImages,
   existingSaleLink,
+  initialInventoryVariant,
   onOpenPriceList,
   onClose,
   onSave,
@@ -61,6 +68,7 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
   const [usageType, setUsageType] = useState<UsageType>('');
   const [clockText, setClockText] = useState('');
   const [photoFromPriceList, setPhotoFromPriceList] = useState(false);
+  const [trackingPin, setTrackingPin] = useState('');
   const [selectedInvLines, setSelectedInvLines] = useState<Array<{ variant: InvVariant; qty: number }>>([]);
   const [invScannerOpen, setInvScannerOpen] = useState(false);
 
@@ -107,19 +115,36 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
       setIpd(editingCustomer.ipd || '');
       setBirthday(editingCustomer.birthday || '');
       setUsageType(editingCustomer.usageType || '');
+      setTrackingPin(sanitizeTrackingPin(editingCustomer.trackingPin) || generateTrackingPin());
       setClockText(formatArabicDateTime(editingCustomer.date));
       return;
     }
 
     setName('');
     setPhone('');
-    setFrame('');
+    if (initialInventoryVariant) {
+      const preLabel = `${initialInventoryVariant.modelName} (${initialInventoryVariant.colorName})`.slice(0, 120);
+      const prePrice = Number(initialInventoryVariant.price) || 0;
+      const prePriceStr = prePrice > 0 ? String(Math.round(prePrice * 100) / 100) : '';
+      const preImgUrl =
+        initialInventoryVariant.imageId && inventoryImages
+          ? inventoryImages.get(initialInventoryVariant.imageId) || ''
+          : '';
+      setFrame(preLabel);
+      setFramePrice(prePriceStr);
+      setTotal(prePriceStr);
+      setPhoto(preImgUrl);
+      setPhotoFromPriceList(Boolean(preImgUrl));
+      setSelectedInvLines([{ variant: initialInventoryVariant, qty: 1 }]);
+    } else {
+      setFrame('');
+      setFramePrice('');
+      setTotal('');
+      setPhoto('');
+    }
     setLens('');
-    setFramePrice('');
     setLensPrice('');
-    setTotal('');
     setPaid('');
-    setPhoto('');
     setRs('');
     setRc('');
     setRa('');
@@ -130,6 +155,7 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
     setIpd('');
     setBirthday('');
     setUsageType('');
+    setTrackingPin(generateTrackingPin());
 
     const updateClock = () =>
       setClockText(
@@ -138,7 +164,7 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
     updateClock();
     const timer = window.setInterval(updateClock, 1000);
     return () => window.clearInterval(timer);
-  }, [isOpen, editingCustomer]);
+  }, [isOpen, editingCustomer, initialInventoryVariant]);
 
   const framePriceItems = useMemo(
     () => priceItems.filter((item) => item.category === 'frame'),
@@ -341,6 +367,7 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
         ipd: ipd.trim(),
         birthday: birthday.trim(),
         usageType,
+        trackingPin: sanitizeTrackingPin(trackingPin) || generateTrackingPin(),
         pickupDate: editingCustomer?.pickupDate || '',
       },
       saleLines
@@ -420,6 +447,52 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
                 onChange={(e) => setPhone(e.target.value)}
                 className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0d1722] text-sm text-right font-mono-num focus:outline-none focus:border-[#c9a24b]"
               />
+            </div>
+
+            <div className="sm:col-span-2 rounded-2xl border border-[#c9a24b]/45 bg-[#fbf6ea] dark:bg-[#1a2936] p-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="space-y-0.5 min-w-0">
+                <span className="text-xs font-extrabold text-[#8f6c1e] dark:text-[#e8cf8b] flex items-center gap-1.5">
+                  <KeyRound className="w-3.5 h-3.5 shrink-0" />
+                  <span>بيانات التتبع وكلمة المرور (PIN)</span>
+                </span>
+                <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                  {editingCustomer ? (
+                    <>
+                      <span>رمز التتبع: </span>
+                      <span dir="ltr" className="font-mono-num font-bold text-[#8f6c1e] dark:text-[#e8cf8b]">
+                        {deriveTrackingCode(editingCustomer)}
+                      </span>
+                    </>
+                  ) : (
+                    <span>رمز التتبع (MDO-XXXX) وكلمة المرور يُرسلان تلقائياً في الواتساب والفاتورة</span>
+                  )}
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <label htmlFor="cust-tracking-pin" className="text-xs font-bold text-slate-600 dark:text-slate-300">
+                  PIN:
+                </label>
+                <input
+                  id="cust-tracking-pin"
+                  type="text"
+                  dir="ltr"
+                  maxLength={12}
+                  value={trackingPin}
+                  onChange={(e) => setTrackingPin(e.target.value.replace(/[^A-Za-z0-9]/g, '').slice(0, 12))}
+                  placeholder="4 أرقام"
+                  className="w-24 min-h-[38px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0d1722] text-center font-mono-num text-sm font-extrabold tracking-widest focus:outline-none focus:border-[#c9a24b]"
+                />
+                <button
+                  type="button"
+                  onClick={() => setTrackingPin(generateTrackingPin())}
+                  aria-label="توليد كلمة مرور جديدة"
+                  title="توليد كلمة مرور جديدة"
+                  className="min-h-[38px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0d1722] hover:border-[#c9a24b] text-xs font-bold text-[#8f6c1e] dark:text-[#e8cf8b] inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>توليد</span>
+                </button>
+              </div>
             </div>
 
             <div className="space-y-3">

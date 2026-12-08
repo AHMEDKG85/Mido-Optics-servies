@@ -164,6 +164,8 @@ export function useInventoryStore(source: InvSource) {
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
   const [localState, setLocalState] = useState<LocalInventoryState>(() => readLocalState());
+  const localStateRef = useRef<LocalInventoryState>(localState);
+  localStateRef.current = localState;
 
   // Cloud state
   const [cloudCategories, setCloudCategories] = useState<InvCategory[]>([]);
@@ -246,18 +248,18 @@ export function useInventoryStore(source: InvSource) {
 
   const commitLocalState = useCallback(
     (updater: (prev: LocalInventoryState) => LocalInventoryState) => {
-      setLocalState((prev) => {
-        const next = updater(prev);
-        const stamped: LocalInventoryState = { ...next, updatedAtMs: Date.now() };
-        try {
-          localStorage.setItem(LOCAL_STATE_KEY, JSON.stringify(stamped));
-          channelRef.current?.postMessage({ type: 'INV_LOCAL_UPDATED', at: stamped.updatedAtMs });
-        } catch {
-          // ignore storage quota errors
-        }
-        setLastSyncedAtMs(stamped.updatedAtMs);
-        return stamped;
-      });
+      const prev = localStateRef.current;
+      const next = updater(prev);
+      const stamped: LocalInventoryState = { ...next, updatedAtMs: Date.now() };
+      localStateRef.current = stamped;
+      try {
+        localStorage.setItem(LOCAL_STATE_KEY, JSON.stringify(stamped));
+        channelRef.current?.postMessage({ type: 'INV_LOCAL_UPDATED', at: stamped.updatedAtMs });
+      } catch {
+        // ignore storage quota errors
+      }
+      setLocalState(stamped);
+      setLastSyncedAtMs(stamped.updatedAtMs);
     },
     []
   );
@@ -275,14 +277,7 @@ export function useInventoryStore(source: InvSource) {
     };
 
     const handleErr = (label: string) => (err: Error) => {
-      const rawMsg = err.message || '';
-      if (/permission-denied|Missing or insufficient permissions/i.test(rawMsg)) {
-        setSyncError(
-          'تعذر الوصول السحابي لمجموعات المخزون (يرجى التأكد من نشر قواعد firestore.rules الجديدة في مشروع Firebase).'
-        );
-      } else {
-        setSyncError(`${label}: ${rawMsg}`);
-      }
+      setSyncError(`${label}: ${err.message}`);
     };
 
     unsubs.push(
@@ -658,28 +653,32 @@ export function useInventoryStore(source: InvSource) {
         });
       }
 
+      const curLocal = localStateRef.current;
       const sku = input.sku.trim();
       const skuNormalized = normalizeSku(sku);
       if (!skuNormalized) throw new Error('SKU مطلوب');
       if (!input.name.trim()) throw new Error('اسم الموديل مطلوب');
       if (input.variants.length === 0) throw new Error('أضف لوناً واحداً على الأقل');
 
-      if (localState.models.some((m) => m.skuNormalized === skuNormalized)) {
+      if (curLocal.models.some((m) => m.skuNormalized === skuNormalized)) {
         throw new Error(`SKU موجود بالفعل: ${sku}`);
       }
 
+      const liveBarcodes = new Set(
+        curLocal.variants.map((v) => v.barcode.trim().toUpperCase()).filter(Boolean)
+      );
       const requestedCodes = input.variants.map((v) => v.barcode);
       for (const req of requestedCodes) {
         const clean = req ? sanitizeBarcodeValue(req) : '';
-        if (clean && existingBarcodesSet.has(clean)) {
+        if (clean && liveBarcodes.has(clean)) {
           throw new Error(`الباركود مسجل مسبقاً: ${clean}`);
         }
       }
 
       const { codes, nextCounter } = allocateUniqueBarcodes({
         count: input.variants.length,
-        existingBarcodes: existingBarcodesSet,
-        startCounter: localState.barcodeCounter,
+        existingBarcodes: liveBarcodes,
+        startCounter: curLocal.barcodeCounter,
         requestedCodes,
       });
 

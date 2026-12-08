@@ -39,11 +39,15 @@ import {
   computeSaleRestore,
 } from './lib/saleIntegration';
 import {
-  buildAppUrl,
-  normalizeAppPath,
-  resolveAppSurface,
-  resolveBasePathPrefix,
-} from '../lib/appNavigation';
+  buildGitHubCatalogTemplateJson,
+  extractCategoriesFromTypesTs,
+  mapGitHubItemsToImportRows,
+  parseCsvInventoryText,
+  parseGitHubInventoryText,
+  parseGitHubRepoUrl,
+  rankGitHubInventoryFiles,
+  sanitizeGitHubRelativePath,
+} from './lib/githubImport';
 
 function makeDefaultCategories(): InvCategory[] {
   return DEFAULT_INVENTORY_CATEGORIES.map((c) => ({
@@ -596,20 +600,94 @@ test('invoice sale lifecycle: deduct on delivery once, block negative stock, res
   assert.equal(unlinkedRes.newMovements.length, 0);
 });
 
-test('appNavigation resolves standalone inventory, operations, storefront, and tracker routes cleanly', () => {
-  assert.equal(resolveAppSurface('/inventory'), 'inventory');
-  assert.equal(resolveAppSurface('/inventory/products'), 'inventory');
-  assert.equal(resolveAppSurface('/MidoOpticWeb/inventory'), 'inventory');
-  assert.equal(resolveAppSurface('/', '#standalone-inventory'), 'inventory');
+test('GitHub repository URL validation and SSRF path sanitization accept GitHub repos and reject non-GitHub or traversal inputs', () => {
+  const parsed = parseGitHubRepoUrl('https://github.com/AHMEDKG85/Mido-Optics-Glasses.git');
+  assert.ok(parsed);
+  assert.equal(parsed.owner, 'AHMEDKG85');
+  assert.equal(parsed.repo, 'Mido-Optics-Glasses');
+  assert.equal(parsed.canonicalGitUrl, 'https://github.com/AHMEDKG85/Mido-Optics-Glasses.git');
 
-  assert.equal(resolveAppSurface('/', '#inventory'), 'operations');
-  assert.equal(resolveAppSurface('/#inventory'), 'operations');
-  assert.equal(resolveAppSurface('/shop'), 'storefront');
-  assert.equal(resolveAppSurface('/track'), 'tracking');
+  const blobParsed = parseGitHubRepoUrl(
+    'https://github.com/AHMEDKG85/Mido-Optics-Glasses/blob/main/data/glasses-catalog.json'
+  );
+  assert.ok(blobParsed);
+  assert.equal(blobParsed.branchHint, 'main');
+  assert.equal(blobParsed.filePathHint, 'data/glasses-catalog.json');
 
-  assert.equal(resolveBasePathPrefix('/MidoOpticWeb/inventory'), '/MidoOpticWeb');
-  assert.equal(resolveBasePathPrefix('/'), '');
-  assert.equal(normalizeAppPath('/MidoOpticWeb/inventory'), '/inventory');
-  assert.equal(buildAppUrl('/inventory', '/'), '/inventory');
-  assert.equal(buildAppUrl('/#inventory', '/MidoOpticWeb/inventory'), '/MidoOpticWeb/#inventory');
+  assert.equal(parseGitHubRepoUrl('https://evil.example.com/AHMEDKG85/repo'), null);
+  assert.equal(parseGitHubRepoUrl('http://127.0.0.1:3000/test/repo'), null);
+
+  assert.equal(sanitizeGitHubRelativePath('/data/catalog.json'), 'data/catalog.json');
+  assert.equal(sanitizeGitHubRelativePath('../../etc/passwd'), null);
+  assert.equal(sanitizeGitHubRelativePath('bad\\path.json'), null);
+});
+
+test('GitHub catalog ranking, JSON/CSV/backup parsing, and import validation map cleanly into inventory rows', () => {
+  const ranked = rankGitHubInventoryFiles([
+    'package.json',
+    'firebase-blueprint.json',
+    'README.md',
+    'notes/extra.json',
+    'data/glasses-catalog.json',
+  ]);
+  assert.deepEqual(ranked, ['data/glasses-catalog.json', 'notes/extra.json']);
+
+  const categories = makeDefaultCategories();
+  const templateJson = buildGitHubCatalogTemplateJson(categories);
+  const parsedTemplate = parseGitHubInventoryText('glasses-catalog.json', templateJson);
+  assert.ok(parsedTemplate);
+  assert.equal(parsedTemplate.kind, 'catalog');
+  assert.equal(parsedTemplate.items.length, 3);
+  assert.equal(parsedTemplate.items[0].sku, 'MDO-F205');
+  assert.equal(parsedTemplate.items[0].colorName, 'أسود × ذهبي');
+
+  const mapped = mapGitHubItemsToImportRows({
+    items: parsedTemplate.items,
+    existingModels: [],
+    existingVariants: [],
+    categories,
+    defaultThreshold: 3,
+  });
+  assert.equal(mapped.validCount, 3);
+  assert.equal(mapped.errorCount, 0);
+  assert.equal(mapped.groupedModelsCount, 2);
+
+  // CSV parsing with quoted values and Arabic headers
+  const csvSample =
+    'sku,modelName,brand,category,colorName,qty,price,size\n' +
+    'CSV-101,"TR Frame, Sport",MIDO,TR,Matte Blue,7,820,53-18-140\n';
+  const csvItems = parseCsvInventoryText(csvSample);
+  assert.equal(csvItems.length, 1);
+  assert.equal(csvItems[0].modelName, 'TR Frame, Sport');
+  assert.equal(csvItems[0].qty, 7);
+  assert.equal(csvItems[0].price, 820);
+
+  // Backup v1 JSON payload support
+  const { model, variants } = makeFashion205Fixture();
+  const backupJson = JSON.stringify({
+    version: 1,
+    exportedAtMs: 1700000000000,
+    hash: 'abc',
+    categories,
+    models: [model],
+    variants,
+    images: [],
+    movements: [],
+    purchases: [],
+    saleLinks: [],
+  });
+  const parsedBackup = parseGitHubInventoryText('backup.json', backupJson);
+  assert.ok(parsedBackup);
+  assert.equal(parsedBackup.kind, 'backup');
+  assert.equal(parsedBackup.items.length, 3);
+
+  // Category extraction from Mido-Optics-Glasses src/inventory/types.ts
+  const catsFromTs = extractCategoriesFromTypesTs(`
+    export const DEFAULT_INVENTORY_CATEGORIES = [
+      { id: 'cat_fashion_metal', name: 'Fashion Metal', nameAr: 'فاشون معدن', slug: 'fashion-metal', sortOrder: 1, isDefault: true },
+      { id: 'cat_tr', name: 'TR', nameAr: 'TR', slug: 'tr', sortOrder: 4, isDefault: true },
+    ];
+  `);
+  assert.equal(catsFromTs.length, 2);
+  assert.equal(catsFromTs[0].nameAr, 'فاشون معدن');
 });

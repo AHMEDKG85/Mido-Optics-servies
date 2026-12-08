@@ -299,6 +299,7 @@ export type NavPage =
   | 'customers'
   | 'orders'
   | 'inventory'
+  | 'glasses-catalog'
   | 'web-orders'
   | 'reviews'
   | 'repairs'

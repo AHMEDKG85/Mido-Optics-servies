@@ -31,6 +31,7 @@ export type InvSectionTab =
   | 'counting'
   | 'labels'
   | 'excel'
+  | 'github'
   | 'reports'
   | 'trash'
   | 'backup'

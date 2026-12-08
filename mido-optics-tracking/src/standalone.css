@@ -1,0 +1,9 @@
+@import "tailwindcss";
+@import "./tracking-theme.css";
+
+body {
+  margin: 0;
+  background-color: #f6fafe;
+  color: #0f2740;
+  -webkit-font-smoothing: antialiased;
+}

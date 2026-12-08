@@ -46,6 +46,14 @@ const PRIMARY_NAV_ITEMS: NavItemDef[] = [
 
 const MENU_NAV_ITEMS: NavItemDef[] = [
   {
+    id: 'glasses-catalog',
+    label: 'كتالوج النظارات (GitHub)',
+    shortLabel: 'الكتالوج',
+    subtitle: 'استيراد مخزون النظارات من GitHub وعرض المنتجات',
+    icon: Glasses,
+    highlight: true,
+  },
+  {
     id: 'reviews',
     label: 'تقييمات',
     shortLabel: 'تقييمات',
@@ -268,12 +276,12 @@ export const Header: React.FC<HeaderProps> = ({
                     </button>
                   </div>
 
-                  {MENU_NAV_ITEMS.map((item) => {
+                  {MENU_NAV_ITEMS.map((item, idx) => {
                     const Icon = item.icon;
                     const isActive = activePage === item.id;
                     return (
                       <React.Fragment key={item.id}>
-                        {item.highlight && (
+                        {idx > 0 && item.highlight && (
                           <div className="my-1.5 border-t border-slate-100 dark:border-slate-800" />
                         )}
                         <a

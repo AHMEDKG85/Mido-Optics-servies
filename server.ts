@@ -5,6 +5,7 @@ import path from 'node:path';
 import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import 'dotenv/config';
+import ExcelJS from 'exceljs';
 import {
   authorizeTrackingSyncRequest,
   getTrackingHealthStatus,
@@ -12,6 +13,15 @@ import {
   syncTrackingOrders,
   verifyTrackingOrder,
 } from './server/trackingService';
+import {
+  extractCategoriesFromTypesTs,
+  parseGitHubInventoryText,
+  parseGitHubRepoUrl,
+  rankGitHubInventoryFiles,
+  sanitizeGitHubRelativePath,
+  type GitHubCatalogCandidateItem,
+} from './src/inventory/lib/githubImport';
+import type { InvBackupPayload } from './src/inventory/types';
 
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
@@ -822,6 +832,242 @@ async function startServer() {
         upstreamStatus: 502,
         endpoint: targetUrl.toString(),
         error: err instanceof Error ? err.message : 'Network error reaching storefront API',
+      });
+    }
+  });
+
+  // Safe GitHub repository inspector & eyewear inventory importer (allows only github.com public repos)
+  app.post('/api/inventory/github-inspect', async (req: Request, res: Response) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const rawRepoUrl = String(
+      body.repoUrl || 'https://github.com/AHMEDKG85/Mido-Optics-Glasses.git'
+    ).trim();
+    const parsedRepo = parseGitHubRepoUrl(rawRepoUrl);
+    if (!parsedRepo) {
+      res.status(400).json({
+        ok: false,
+        error: 'رابط مستودع GitHub غير صالح. مثال: https://github.com/AHMEDKG85/Mido-Optics-Glasses.git',
+      });
+      return;
+    }
+
+    const requestedBranch = String(body.branch || parsedRepo.branchHint || '').trim();
+    if (
+      requestedBranch &&
+      (!/^[a-zA-Z0-9._/-]{1,100}$/.test(requestedBranch) || requestedBranch.includes('..'))
+    ) {
+      res.status(400).json({ ok: false, error: 'اسم الفرع (branch) غير صالح' });
+      return;
+    }
+
+    const requestedFile =
+      typeof body.filePath === 'string' && body.filePath.trim()
+        ? sanitizeGitHubRelativePath(body.filePath)
+        : parsedRepo.filePathHint
+          ? sanitizeGitHubRelativePath(parsedRepo.filePathHint)
+          : null;
+
+    if (typeof body.filePath === 'string' && body.filePath.trim() && !requestedFile) {
+      res.status(400).json({ ok: false, error: 'مسار الملف داخل المستودع غير صالح' });
+      return;
+    }
+
+    const ghHeaders: Record<string, string> = {
+      Accept: 'application/vnd.github+json',
+      'User-Agent': 'Mido-Optics-Inventory-Importer/1.0',
+    };
+    const ghToken = String(process.env.GITHUB_TOKEN || '').trim();
+    if (ghToken) {
+      ghHeaders.Authorization = `Bearer ${ghToken}`;
+    }
+
+    const fetchWithTimeout = async (url: string, headers: Record<string, string>) => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 9000);
+      try {
+        return await fetch(url, { headers, redirect: 'follow', signal: controller.signal });
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+
+    try {
+      const repoApiUrl = `https://api.github.com/repos/${encodeURIComponent(
+        parsedRepo.owner
+      )}/${encodeURIComponent(parsedRepo.repo)}`;
+      const repoResp = await fetchWithTimeout(repoApiUrl, ghHeaders);
+      if (!repoResp.ok) {
+        const msg =
+          repoResp.status === 404
+            ? 'لم يتم العثور على مستودع GitHub أو أنه خاص'
+            : `تعذر الوصول إلى GitHub (${repoResp.status})`;
+        res.status(200).json({ ok: false, error: msg });
+        return;
+      }
+
+      const repoMeta = (await repoResp.json()) as {
+        full_name?: string;
+        html_url?: string;
+        description?: string | null;
+        default_branch?: string;
+        updated_at?: string;
+        stargazers_count?: number;
+      };
+
+      const targetBranch = requestedBranch || repoMeta.default_branch || 'main';
+      const treeApiUrl = `https://api.github.com/repos/${encodeURIComponent(
+        parsedRepo.owner
+      )}/${encodeURIComponent(parsedRepo.repo)}/git/trees/${encodeURIComponent(
+        targetBranch
+      )}?recursive=1`;
+
+      const treeResp = await fetchWithTimeout(treeApiUrl, ghHeaders);
+      if (!treeResp.ok) {
+        res.status(200).json({
+          ok: false,
+          error: `تعذر قراءة ملفات الفرع "${targetBranch}" من GitHub (${treeResp.status})`,
+        });
+        return;
+      }
+
+      const treeData = (await treeResp.json()) as {
+        tree?: Array<{ path?: string; type?: string; size?: number }>;
+      };
+      const allBlobPaths = (treeData.tree || [])
+        .filter((e) => e.type === 'blob' && typeof e.path === 'string')
+        .map((e) => e.path as string);
+
+      const candidateFiles = rankGitHubInventoryFiles(allBlobPaths);
+      const selectedFilePath =
+        requestedFile && allBlobPaths.includes(requestedFile)
+          ? requestedFile
+          : candidateFiles[0] || null;
+
+      let detectedSchemaCategories: Array<{ id: string; name: string; nameAr: string }> = [];
+      if (allBlobPaths.includes('src/inventory/types.ts')) {
+        const typesUrl = `https://raw.githubusercontent.com/${encodeURIComponent(
+          parsedRepo.owner
+        )}/${encodeURIComponent(parsedRepo.repo)}/${encodeURIComponent(
+          targetBranch
+        )}/src/inventory/types.ts`;
+        const typesResp = await fetchWithTimeout(typesUrl, {
+          'User-Agent': 'Mido-Optics-Inventory-Importer/1.0',
+        });
+        if (typesResp.ok) {
+          const tsText = await typesResp.text();
+          detectedSchemaCategories = extractCategoriesFromTypesTs(tsText);
+        }
+      }
+
+      let parsedKind: 'backup' | 'catalog' | 'none' = 'none';
+      let items: GitHubCatalogCandidateItem[] = [];
+      let backupPayload: InvBackupPayload | undefined;
+      let parseWarning: string | undefined;
+
+      if (selectedFilePath) {
+        const rawUrl = `https://raw.githubusercontent.com/${encodeURIComponent(
+          parsedRepo.owner
+        )}/${encodeURIComponent(parsedRepo.repo)}/${encodeURIComponent(
+          targetBranch
+        )}/${selectedFilePath
+          .split('/')
+          .map((seg) => encodeURIComponent(seg))
+          .join('/')}`;
+        const rawResp = await fetchWithTimeout(rawUrl, {
+          'User-Agent': 'Mido-Optics-Inventory-Importer/1.0',
+        });
+
+        if (!rawResp.ok) {
+          parseWarning = `تعذر تنزيل الملف "${selectedFilePath}" (${rawResp.status})`;
+        } else if (selectedFilePath.toLowerCase().endsWith('.xlsx')) {
+          const arrBuf = await rawResp.arrayBuffer();
+          if (arrBuf.byteLength > 2 * 1024 * 1024) {
+            parseWarning = 'حجم ملف Excel يتجاوز الحد المسموح (2 ميجابايت)';
+          } else {
+            const wb = new ExcelJS.Workbook();
+            await wb.xlsx.load(arrBuf);
+            const ws = wb.worksheets[0];
+            if (ws) {
+              const headerRow = ws.getRow(1);
+              const headers: string[] = [];
+              headerRow.eachCell((cell, col) => {
+                headers[col] = String(cell.value ?? '').trim();
+              });
+              const rowsAsObjects: Array<Record<string, unknown>> = [];
+              ws.eachRow((row, rowNum) => {
+                if (rowNum === 1) return;
+                const obj: Record<string, unknown> = {};
+                let hasData = false;
+                headers.forEach((h, col) => {
+                  if (!h) return;
+                  const val = row.getCell(col).value;
+                  const normalized =
+                    val && typeof val === 'object' && 'text' in val
+                      ? String((val as { text?: unknown }).text ?? '')
+                      : val;
+                  if (normalized !== null && normalized !== undefined && String(normalized).trim() !== '') {
+                    hasData = true;
+                  }
+                  obj[h] = normalized ?? '';
+                });
+                if (hasData) rowsAsObjects.push(obj);
+              });
+              const converted = parseGitHubInventoryText(
+                'imported.json',
+                JSON.stringify(rowsAsObjects)
+              );
+              if (converted) {
+                parsedKind = 'catalog';
+                items = converted.items;
+              } else {
+                parseWarning = `الملف "${selectedFilePath}" لا يحتوي على صفوف منتجات صالحة`;
+              }
+            }
+          }
+        } else {
+          const rawText = await rawResp.text();
+          if (rawText.length > 2 * 1024 * 1024) {
+            parseWarning = 'حجم الملف يتجاوز الحد المسموح (2 ميجابايت)';
+          } else {
+            const converted = parseGitHubInventoryText(selectedFilePath, rawText);
+            if (converted) {
+              parsedKind = converted.kind;
+              items = converted.items;
+              if (converted.kind === 'backup') {
+                backupPayload = converted.backupPayload;
+              }
+            } else {
+              parseWarning = `تعذر قراءة بيانات نظارات صالحة من الملف "${selectedFilePath}"`;
+            }
+          }
+        }
+      }
+
+      res.status(200).json({
+        ok: true,
+        repo: {
+          owner: parsedRepo.owner,
+          repo: parsedRepo.repo,
+          fullName: repoMeta.full_name || `${parsedRepo.owner}/${parsedRepo.repo}`,
+          htmlUrl: repoMeta.html_url || parsedRepo.cleanRepoUrl,
+          description: repoMeta.description || '',
+          branch: targetBranch,
+          defaultBranch: repoMeta.default_branch || 'main',
+          updatedAt: repoMeta.updated_at || '',
+          totalFilesCount: allBlobPaths.length,
+        },
+        candidateFiles,
+        selectedFilePath,
+        detectedSchemaCategories,
+        parsedKind,
+        items,
+        backupPayload,
+        parseWarning,
+      });
+    } catch (err) {
+      res.status(200).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'تعذر الاتصال بخدمة GitHub حالياً',
       });
     }
   });

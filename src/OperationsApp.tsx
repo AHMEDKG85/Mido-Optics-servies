@@ -19,6 +19,7 @@ import { StatsDashboardPage } from './components/StatsDashboardPage';
 import { SyncStatusPage } from './components/SyncStatusPage';
 import { SettingsPage } from './components/SettingsPage';
 import { CustomerFormModal } from './components/CustomerFormModal';
+import { GlassesCatalogPage } from './components/GlassesCatalogPage';
 import { RepairFormModal } from './components/RepairFormModal';
 import { OrderDetailModal } from './components/OrderDetailModal';
 import { InvoiceModal } from './components/InvoiceModal';
@@ -28,7 +29,7 @@ import { useLensInventory } from './hooks/useLensInventory';
 import { usePickupNotifications } from './hooks/usePickupNotifications';
 import { useInventoryStore } from './inventory/hooks/useInventoryStore';
 import { InventorySection } from './inventory/InventorySection';
-import { InvSaleLine } from './inventory/types';
+import { InvSaleLine, InvVariant } from './inventory/types';
 import firebaseConfig from '../firebase-applet-config.json';
 import { signInWithGoogle, signOutUser } from './lib/firebase';
 import {
@@ -69,6 +70,7 @@ function parseHashRoute(hash: string): { page: AppPage; trackToken: string | nul
   if (
     clean === 'orders' ||
     clean === 'inventory' ||
+    clean === 'glasses-catalog' ||
     clean === 'reviews' ||
     clean === 'repairs' ||
     clean === 'repair-orders' ||
@@ -121,6 +123,8 @@ function MidoOpticsApp() {
   );
   const [formOpen, setFormOpen] = useState(false);
   const [editingCustomer, setEditingCustomer] = useState<CustomerRecord | null>(null);
+  const [preselectedVariantForNewCustomer, setPreselectedVariantForNewCustomer] =
+    useState<InvVariant | null>(null);
   const [repairFormOpen, setRepairFormOpen] = useState(false);
   const [editingRepair, setEditingRepair] = useState<RepairRecord | null>(null);
   const [orderModalCustomerId, setOrderModalCustomerId] = useState<string | null>(null);
@@ -169,7 +173,7 @@ function MidoOpticsApp() {
     }
   }, [theme]);
 
-  // Listen to hash & history routing
+  // Listen to hash routing
   useEffect(() => {
     const onHashChange = () => {
       const nextRoute = parseHashRoute(window.location.hash);
@@ -184,11 +188,7 @@ function MidoOpticsApp() {
       setOrderModalCustomerId(null);
     };
     window.addEventListener('hashchange', onHashChange);
-    window.addEventListener('popstate', onHashChange);
-    return () => {
-      window.removeEventListener('hashchange', onHashChange);
-      window.removeEventListener('popstate', onHashChange);
-    };
+    return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
 
   const showToast = useCallback((msg: string) => {
@@ -412,10 +412,12 @@ function MidoOpticsApp() {
 
   const handleOpenAdd = () => {
     setEditingCustomer(null);
+    setPreselectedVariantForNewCustomer(null);
     setFormOpen(true);
   };
 
   const handleOpenEdit = (customer: CustomerRecord) => {
+    setPreselectedVariantForNewCustomer(null);
     setEditingCustomer(customer);
     setFormOpen(true);
   };
@@ -427,6 +429,7 @@ function MidoOpticsApp() {
     }
     setFormOpen(false);
     setEditingCustomer(null);
+    setPreselectedVariantForNewCustomer(null);
 
     if (isNew) {
       if (store.settings.autoWhatsApp) {
@@ -1133,6 +1136,19 @@ function MidoOpticsApp() {
             <InventorySection store={inventoryStore} onToast={showToast} />
           )}
 
+          {routeState.page === 'glasses-catalog' && (
+            <GlassesCatalogPage
+              store={inventoryStore}
+              onOpenInventory={() => navigate('inventory')}
+              onCreateOrderForVariant={(variant) => {
+                setEditingCustomer(null);
+                setPreselectedVariantForNewCustomer(variant);
+                setFormOpen(true);
+              }}
+              onToast={showToast}
+            />
+          )}
+
           {routeState.page === 'orders' && (
             <OrdersWhatsAppPage
               customers={store.customers}
@@ -1302,14 +1318,17 @@ function MidoOpticsApp() {
           existingSaleLink={
             editingCustomer ? saleLinksByCustomerId.get(editingCustomer.id) : undefined
           }
+          initialInventoryVariant={preselectedVariantForNewCustomer}
           onOpenPriceList={() => {
             setFormOpen(false);
             setEditingCustomer(null);
+            setPreselectedVariantForNewCustomer(null);
             navigate('prices');
           }}
           onClose={() => {
             setFormOpen(false);
             setEditingCustomer(null);
+            setPreselectedVariantForNewCustomer(null);
           }}
           onSave={handleSaveCustomer}
           onToast={showToast}
