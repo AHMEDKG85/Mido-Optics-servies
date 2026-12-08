@@ -5,6 +5,7 @@ import { downloadInventoryBackupJson, parseInventoryBackupPayload } from '../lib
 import {
   InvBackupPayload,
   InvBackupRecord,
+  InvBranch,
   InvCategory,
   InvLabelPreset,
   InvLanguage,
@@ -19,6 +20,9 @@ interface TrashViewProps {
   categories: InvCategory[];
   models: InvModel[];
   variants: InvVariant[];
+  branches?: InvBranch[];
+  onRestoreBranch?: (id: string) => Promise<void>;
+  onPermanentDeleteBranch?: (id: string) => Promise<void>;
   onRestoreCategory: (id: string) => Promise<void>;
   onPermanentDeleteCategory: (id: string) => Promise<void>;
   onRestoreModel: (id: string) => Promise<void>;
@@ -33,6 +37,9 @@ export const TrashView: React.FC<TrashViewProps> = ({
   categories,
   models,
   variants,
+  branches = [],
+  onRestoreBranch,
+  onPermanentDeleteBranch,
   onRestoreCategory,
   onPermanentDeleteCategory,
   onRestoreModel,
@@ -42,6 +49,7 @@ export const TrashView: React.FC<TrashViewProps> = ({
   onToast,
 }) => {
   const dict = getInvDict(lang);
+  const trashedBranches = branches.filter((b) => b.status === 'trashed');
   const trashedCats = categories.filter((c) => c.status === 'trashed');
   const trashedModels = models.filter((m) => m.status === 'trashed');
   const trashedModelIds = new Set(trashedModels.map((m) => m.id));
@@ -50,7 +58,10 @@ export const TrashView: React.FC<TrashViewProps> = ({
   );
 
   const isEmpty =
-    trashedCats.length === 0 && trashedModels.length === 0 && trashedSoloVariants.length === 0;
+    trashedBranches.length === 0 &&
+    trashedCats.length === 0 &&
+    trashedModels.length === 0 &&
+    trashedSoloVariants.length === 0;
 
   return (
     <div className="space-y-4">
@@ -187,6 +198,53 @@ export const TrashView: React.FC<TrashViewProps> = ({
               </div>
             </div>
           ))}
+
+          {trashedBranches.map((b) => (
+            <div
+              key={b.id}
+              className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#15232f] p-4 flex flex-wrap items-center justify-between gap-3"
+            >
+              <div>
+                <p className="text-sm font-extrabold">
+                  [{b.code}] {b.nameAr || b.name}
+                </p>
+                <p className="text-xs text-slate-500">
+                  {lang === 'en' ? 'Deleted Branch' : 'فرع محذوف'}
+                </p>
+              </div>
+              <div className="flex gap-2">
+                {onRestoreBranch && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void onRestoreBranch(b.id).then(() =>
+                        onToast(lang === 'en' ? 'Branch restored' : 'تم استعادة الفرع')
+                      )
+                    }
+                    className="min-h-[36px] px-3 rounded-xl bg-emerald-600 text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>{dict.actions.restore}</span>
+                  </button>
+                )}
+                {onPermanentDeleteBranch && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void onPermanentDeleteBranch(b.id)
+                        .then(() =>
+                          onToast(lang === 'en' ? 'Permanently deleted' : 'تم الحذف النهائي')
+                        )
+                        .catch((e) => onToast(e instanceof Error ? e.message : 'Error'))
+                    }
+                    className="min-h-[36px] px-3 rounded-xl bg-rose-600 text-white text-xs font-bold cursor-pointer"
+                  >
+                    {dict.actions.permanentDelete}
+                  </button>
+                )}
+              </div>
+            </div>
+          ))}
         </div>
       )}
     </div>
@@ -296,8 +354,12 @@ export const BackupView: React.FC<BackupViewProps> = ({
           </h3>
           <p className="text-xs text-slate-700 dark:text-slate-200 tabular-nums">
             {lang === 'en'
-              ? `Models: ${pendingRestore.models.length} · Variants: ${pendingRestore.variants.length} · Categories: ${pendingRestore.categories.length}`
-              : `الموديلات: ${pendingRestore.models.length} · الألوان: ${pendingRestore.variants.length} · التصنيفات: ${pendingRestore.categories.length}`}
+              ? `Models: ${pendingRestore.models.length} · Variants: ${pendingRestore.variants.length} · Categories: ${pendingRestore.categories.length}${
+                  pendingRestore.branches ? ` · Branches: ${pendingRestore.branches.length}` : ''
+                }`
+              : `الموديلات: ${pendingRestore.models.length} · الألوان: ${pendingRestore.variants.length} · التصنيفات: ${pendingRestore.categories.length}${
+                  pendingRestore.branches ? ` · الفروع: ${pendingRestore.branches.length}` : ''
+                }`}
           </p>
           <div className="flex gap-2">
             <button

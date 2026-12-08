@@ -49,6 +49,7 @@ import {
   normalizePriceCategory,
   normalizePriceItem,
   normalizeRepairRecord,
+  normalizeUsageType,
   normalizeWebOrder,
   normalizeWebProduct,
   normalizeWebProductCategory,
@@ -58,6 +59,7 @@ import {
   renderReadyPickupMessage,
   renderWhatsAppMessage,
   resolveCustomerTrackingUrl,
+  summarizeGlassesItems,
   SAMPLE_REPAIRS,
   sanitizeBirthday,
   sanitizeFeedbackRating,
@@ -1005,13 +1007,6 @@ test('classifyFirestoreSyncError identifies unverified email, permission-denied,
   assert.equal(offline.code, 'unavailable');
   assert.match(offline.diagnosis, /محلياً/);
 
-  const backendTimeout = classifyFirestoreSyncError(
-    { message: '@firebase/firestore: Firestore (13.4.0): Could not reach Cloud Firestore backend. Backend didn\'t respond within 10 seconds.' },
-    true
-  );
-  assert.equal(backendTimeout.code, 'unavailable');
-  assert.match(backendTimeout.diagnosis, /محلياً/);
-
   const tooLarge = classifyFirestoreSyncError({ code: 'invalid-argument', message: 'exceeds the maximum size' }, true);
   assert.equal(tooLarge.code, 'invalid-argument');
   assert.match(tooLarge.diagnosis, /حجم الصورة/);
@@ -1298,31 +1293,55 @@ test('resolveCustomerTrackingUrl, {code}/{pin} interpolation, and trackingPin no
   assert.ok(invalidPinCustomer);
   assert.equal(invalidPinCustomer.trackingPin, undefined);
 
-  // Resolves cleanly to #track-<tok> on the configured public base URL
-  const trackingUrl = resolveCustomerTrackingUrl({
+  // When trackingPortalUrl is set, resolves standalone ?code=MDO-XXXX URL
+  const standaloneUrl = resolveCustomerTrackingUrl({
     origin: 'https://mido-optics.web.app',
     pathname: '/',
     customer,
     publicBaseUrl: 'https://custom-store.web.app',
+    trackingPortalUrl: 'https://mido-optics-servies-czf492mtx-ahmed-b7cd.vercel.app/',
   });
-  assert.equal(trackingUrl, 'https://custom-store.web.app/#track-ab12cd34ef');
+  assert.equal(
+    standaloneUrl,
+    'https://mido-optics-servies-czf492mtx-ahmed-b7cd.vercel.app/?code=MDO-AB12'
+  );
 
-  // Explicit {code} and {pin} tokens replace cleanly
+  // When trackingPortalUrl is unset, falls back cleanly to #track-<tok>
+  const fallbackUrl = resolveCustomerTrackingUrl({
+    origin: 'https://mido-optics.web.app',
+    pathname: '/',
+    customer,
+    publicBaseUrl: 'https://custom-store.web.app',
+    trackingPortalUrl: '',
+  });
+  assert.equal(fallbackUrl, 'https://custom-store.web.app/#track-ab12cd34ef');
+
+  // Template without {code}/{pin} auto-appends credentials when using standalone URL
+  const autoAppendedMsg = renderWhatsAppMessage({
+    template: 'أهلاً {name}، حالتك: {status}\n{link}',
+    customer,
+    trackingUrl: standaloneUrl,
+    shopName: 'Mido Optics',
+  });
+  assert.match(autoAppendedMsg, /رمز التتبع: MDO-AB12/);
+  assert.match(autoAppendedMsg, /كلمة المرور \(PIN\): 4829/);
+
+  // Explicit {code} and {pin} tokens replace cleanly without duplicate appended line
   const explicitMsg = renderReadyPickupMessage({
     template: 'يا {name} جاهزة! الكود {code} والبن {pin}: {link}',
     customer,
-    trackingUrl,
+    trackingUrl: standaloneUrl,
     shopName: 'Mido Optics',
   });
   assert.equal(
     explicitMsg,
-    'يا رامي نبيل جاهزة! الكود MDO-AB12 والبن 4829: https://custom-store.web.app/#track-ab12cd34ef'
+    'يا رامي نبيل جاهزة! الكود MDO-AB12 والبن 4829: https://mido-optics-servies-czf492mtx-ahmed-b7cd.vercel.app/?code=MDO-AB12'
   );
 
-  // Default templates include frame, lens, remaining balance, short code, password, and tracking link
+  // Default templates include frame, lens, remaining balance, short code, password, and portal link
   const defaultMsg = renderWhatsAppMessage({
     customer,
-    trackingUrl,
+    trackingUrl: standaloneUrl,
     shopName: 'Mido Optics',
   });
   assert.match(defaultMsg, /Ray-Ban Clubmaster/);
@@ -1332,24 +1351,89 @@ test('resolveCustomerTrackingUrl, {code}/{pin} interpolation, and trackingPin no
   assert.match(defaultMsg, /4829/);
   assert.equal(defaultMsg.split('4829').length - 1, 1);
 
-  // Template without {code}/{pin} works cleanly with explicit link
-  const linkOnlyMsg = renderWhatsAppMessage({
-    template: 'أهلاً {name}، حالتك: {status}\n{link}',
-    customer,
-    trackingUrl,
-    shopName: 'Mido Optics',
-  });
-  assert.match(linkOnlyMsg, /https:\/\/custom-store\.web\.app\/#track-ab12cd34ef/);
-
   // Receipt share summary also carries code + PIN when present
   const summary = buildReceiptShareSummary({
     customer,
     shopName: 'Mido Optics',
-    trackingUrl,
+    trackingUrl: standaloneUrl,
   });
   assert.match(summary, /رمز التتبع: MDO-AB12/);
   assert.match(summary, /كلمة المرور \(PIN\): 4829/);
 });
+
+test('3-mode glasses usage types store separate distance & reading Rx and summarize multi-glasses invoices', () => {
+  assert.equal(normalizeUsageType('distance'), 'distance');
+  assert.equal(normalizeUsageType('reading'), 'reading');
+  assert.equal(normalizeUsageType('distance_reading'), 'distance_reading');
+  assert.equal(normalizeUsageType('invalid_mode'), '');
+
+  const normalized = normalizeCustomerRecord({
+    id: 'cust_dr_multi',
+    name: 'طارق فؤاد',
+    phone: '01055443322',
+    frame: 'Mont Blanc + Silhouette',
+    lens: 'Blue Cut + Reading 1.56',
+    framePrice: 1800,
+    lensPrice: 900,
+    total: 2700,
+    paid: 1700,
+    usageType: 'distance_reading',
+    r: ['-1.25', '-0.50', '90'],
+    l: ['-1.50', '-0.25', '85'],
+    readingR: ['+1.25', '-0.50', '90'],
+    readingL: ['+1.00', '-0.25', '85'],
+    customerProfileId: 'cp_tarek_1',
+    familyId: 'fam_tarek',
+    familyRole: 'father',
+    glassesItems: [
+      {
+        id: 'gl_1',
+        frame: 'Mont Blanc',
+        lens: 'Blue Cut',
+        framePrice: 1100,
+        lensPrice: 500,
+        usageType: 'distance',
+        r: ['-1.25', '-0.50', '90'],
+        l: ['-1.50', '-0.25', '85'],
+      },
+      {
+        id: 'gl_2',
+        frame: 'Silhouette',
+        lens: 'Reading 1.56',
+        framePrice: 700,
+        lensPrice: 400,
+        usageType: 'reading',
+        r: ['+1.25', '-0.50', '90'],
+        l: ['+1.00', '-0.25', '85'],
+      },
+    ],
+  });
+
+  assert.ok(normalized);
+  assert.equal(normalized.usageType, 'distance_reading');
+  assert.deepEqual(normalized.readingR, ['+1.25', '-0.50', '90']);
+  assert.deepEqual(normalized.readingL, ['+1.00', '-0.25', '85']);
+  assert.equal(normalized.customerProfileId, 'cp_tarek_1');
+  assert.equal(normalized.familyId, 'fam_tarek');
+  assert.equal(normalized.familyRole, 'father');
+  assert.equal(normalized.glassesItems?.length, 2);
+
+  const summary = summarizeGlassesItems(normalized.glassesItems!);
+  assert.equal(summary.framePrice, 1800);
+  assert.equal(summary.lensPrice, 900);
+  assert.equal(summary.usageType, 'distance_reading');
+  assert.match(summary.frame, /Mont Blanc \+ Silhouette/);
+
+  const shareText = buildReceiptShareSummary({
+    customer: normalized,
+    shopName: 'Mido Optics',
+    trackingUrl: 'https://mido-optics.web.app/#track-12345678',
+  });
+  assert.match(shareText, /مسافات وقراءة/);
+  assert.match(shareText, /1\. Mont Blanc/);
+  assert.match(shareText, /2\. Silhouette/);
+});
+
 
 
 

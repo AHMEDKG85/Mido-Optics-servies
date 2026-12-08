@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { CheckCircle2, Download, FileSpreadsheet, Upload, AlertCircle } from 'lucide-react';
 import { getInvDict } from '../i18n';
+import { getBranchDisplayName } from '../lib/branches';
 import {
   downloadExcelImportTemplate,
   ExcelImportValidationResult,
@@ -8,7 +9,16 @@ import {
   parseExcelImportFile,
   validateExcelImportRows,
 } from '../lib/excel';
-import { InvCategory, InvLanguage, InvModel, InvMovement, InvVariant } from '../types';
+import {
+  DEFAULT_MAIN_BRANCH_ID,
+  InvBranch,
+  InvBranchStock,
+  InvCategory,
+  InvLanguage,
+  InvModel,
+  InvMovement,
+  InvVariant,
+} from '../types';
 
 interface ExcelViewProps {
   lang: InvLanguage;
@@ -16,9 +26,13 @@ interface ExcelViewProps {
   models: InvModel[];
   variants: InvVariant[];
   movements: InvMovement[];
+  branches?: InvBranch[];
+  branchStock?: InvBranchStock[];
+  effectiveBranchId?: string;
   defaultThreshold: number;
   onImportValidRows: (
-    rows: ExcelImportValidationResult['rows']
+    rows: ExcelImportValidationResult['rows'],
+    branchId?: string
   ) => Promise<{ modelsCreated: number; variantsCreated: number }>;
   onToast: (msg: string) => void;
 }
@@ -29,11 +43,19 @@ export const ExcelView: React.FC<ExcelViewProps> = ({
   models,
   variants,
   movements,
+  branches = [],
+  branchStock = [],
+  effectiveBranchId = DEFAULT_MAIN_BRANCH_ID,
   defaultThreshold,
   onImportValidRows,
   onToast,
 }) => {
   const dict = getInvDict(lang);
+  const activeBranches = branches
+    .filter((b) => b.status === 'active')
+    .sort((a, b) => a.sortOrder - b.sortOrder);
+
+  const [targetBranchId, setTargetBranchId] = useState(effectiveBranchId);
   const [preview, setPreview] = useState<ExcelImportValidationResult | null>(null);
   const [importing, setImporting] = useState(false);
 
@@ -66,7 +88,7 @@ export const ExcelView: React.FC<ExcelViewProps> = ({
     setImporting(true);
     try {
       const validRows = preview.rows.filter((r) => r.isValid);
-      const res = await onImportValidRows(validRows);
+      const res = await onImportValidRows(validRows, targetBranchId);
       setPreview(null);
       onToast(
         lang === 'en'
@@ -115,6 +137,20 @@ export const ExcelView: React.FC<ExcelViewProps> = ({
               ? 'Validates categories, numeric quantities, duplicate SKUs, duplicate variants, and barcodes before saving.'
               : 'يفحص التصنيفات والأرقام وتكرار الـ SKU والباركود والألوان ويعرض معاينة قبل الحفظ.'}
           </p>
+          {activeBranches.length > 0 && (
+            <select
+              value={targetBranchId}
+              onChange={(e) => setTargetBranchId(e.target.value)}
+              aria-label="Import target branch"
+              className="w-full min-h-[38px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0d1722] text-xs font-semibold"
+            >
+              {activeBranches.map((b) => (
+                <option key={b.id} value={b.id}>
+                  [{b.code}] {getBranchDisplayName(b, lang)}
+                </option>
+              ))}
+            </select>
+          )}
           <label className="w-full min-h-[42px] px-4 rounded-xl bg-gradient-to-br from-[#d9b65c] to-[#a8832f] text-white text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer">
             <Upload className="w-4 h-4" />
             <span>{lang === 'en' ? 'Select .xlsx File' : 'اختيار ملف Excel (.xlsx)'}</span>
@@ -141,9 +177,14 @@ export const ExcelView: React.FC<ExcelViewProps> = ({
           <button
             type="button"
             onClick={() =>
-              void exportInventoryToExcel({ models, variants, categories, movements }).then(() =>
-                onToast(lang === 'en' ? 'Excel exported' : 'تم تصدير ملف الإكسل')
-              )
+              void exportInventoryToExcel({
+                models,
+                variants,
+                categories,
+                movements,
+                branches,
+                branchStock,
+              }).then(() => onToast(lang === 'en' ? 'Excel exported' : 'تم تصدير ملف الإكسل'))
             }
             className="w-full min-h-[42px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer"
           >

@@ -15,11 +15,13 @@ import {
   Package,
   Printer,
   RotateCcw,
+  Users,
   X,
   XCircle,
 } from 'lucide-react';
 import {
   CustomerRecord,
+  FamilyGroup,
   LensInventorySnapshot,
   ORDER_STAGES,
   ShopSettings,
@@ -33,6 +35,7 @@ import {
   getPickupUrgency,
   resolveCustomerTrackingUrl,
 } from '../utils/optics';
+import { formatFamilyRelationshipLabel, hasRxTupleValues } from '../utils/family';
 import { deriveTrackingCode, sanitizeTrackingPin } from '../utils/trackingSync';
 import { EyeLensStatusBadge } from './EyeLensStatusBadge';
 
@@ -40,6 +43,7 @@ interface OrderDetailModalProps {
   customer: CustomerRecord | null;
   settings: ShopSettings;
   lensInventory: LensInventorySnapshot | null;
+  families?: FamilyGroup[];
   saleLink?: InvSaleLink;
   onClose: () => void;
   onSetStage: (customerId: string, stage: number) => void;
@@ -48,6 +52,7 @@ interface OrderDetailModalProps {
   onCancelSale?: (customerId: string) => void;
   onEditCustomer: (customer: CustomerRecord) => void;
   onOpenInvoice: (customer: CustomerRecord) => void;
+  onOpenProfile?: (customer: CustomerRecord) => void;
   onToast: (msg: string) => void;
 }
 
@@ -55,6 +60,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
   customer,
   settings,
   lensInventory,
+  families = [],
   saleLink,
   onClose,
   onSetStage,
@@ -63,6 +69,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
   onCancelSale,
   onEditCustomer,
   onOpenInvoice,
+  onOpenProfile,
   onToast,
 }) => {
   const qrCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -80,6 +87,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
         pathname,
         customer,
         publicBaseUrl: settings.publicBaseUrl,
+        trackingPortalUrl: settings.trackingPortalUrl,
       })
     : '';
   const trackingCode = customer ? deriveTrackingCode(customer) : '';
@@ -186,6 +194,33 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
             );
           })()}
 
+          {customer.familyId && (() => {
+            const linkedFamily = families.find((f) => f.id === customer.familyId);
+            if (!linkedFamily && !customer.familyRole) return null;
+            return (
+              <div className="rounded-2xl border border-[#c9a24b]/50 bg-[#f3f9fd] dark:bg-[#1b3042] px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Users className="w-4 h-4 text-[#c9a24b] shrink-0" />
+                  <span className="font-bold text-[#8f6c1e] dark:text-[#e8cf8b] truncate">
+                    {linkedFamily?.name || 'عائلة مرتبطة'}
+                    {customer.familyRole
+                      ? ` · ${formatFamilyRelationshipLabel(customer.familyRole)}`
+                      : ''}
+                  </span>
+                </div>
+                {onOpenProfile && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenProfile(customer)}
+                    className="px-2.5 py-1 rounded-lg border border-[#c9a24b]/60 bg-white dark:bg-[#15232f] text-[#8f6c1e] dark:text-[#e8cf8b] font-bold cursor-pointer whitespace-nowrap"
+                  >
+                    ملف العائلة
+                  </button>
+                )}
+              </div>
+            );
+          })()}
+
           {customer.photo && (
             <img
               src={customer.photo}
@@ -195,65 +230,211 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
             />
           )}
 
-          {/* Eye Prescription Summary */}
-          <div className="rounded-2xl border border-slate-200 dark:border-slate-700 overflow-hidden">
-            {customer.usageType && (
-              <div className="bg-[#f3f9fd] dark:bg-[#1b3042]/60 px-3 py-1.5 border-b border-slate-200 dark:border-slate-700 flex items-center justify-between text-xs">
-                <span className="text-slate-500 dark:text-slate-400">نوع النظارة</span>
-                <span className="font-bold text-[#8f6c1e] dark:text-[#e8cf8b]">
-                  {USAGE_TYPE_LABELS[customer.usageType]}
-                </span>
-              </div>
-            )}
-            <table className="w-full text-center text-xs font-mono-num" dir="ltr">
-              <thead className="bg-[#e3f2fb] dark:bg-[#1b3042] text-[#8f6c1e] dark:text-[#e8cf8b]">
-                <tr>
-                  <th className="py-2 px-2"></th>
-                  <th className="py-2 px-2">SPH</th>
-                  <th className="py-2 px-2">CYL</th>
-                  <th className="py-2 px-2">AXIS</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                <tr>
-                  <td className="py-2 px-2 font-bold">R</td>
-                  {customer.r.map((val, idx) => (
-                    <td key={idx} className="py-2 px-2">
-                      {val}
-                    </td>
-                  ))}
-                </tr>
-                <tr>
-                  <td className="py-2 px-2 font-bold">L</td>
-                  {customer.l.map((val, idx) => (
-                    <td key={idx} className="py-2 px-2">
-                      {val}
-                    </td>
-                  ))}
-                </tr>
-                {customer.add && (
-                  <tr className="bg-[#f3f9fd]/70 dark:bg-[#1b3042]/40">
-                    <td className="py-1.5 px-2 font-bold text-[#8f6c1e] dark:text-[#e8cf8b]">
-                      ADD
-                    </td>
-                    <td colSpan={3} className="py-1.5 px-2 font-bold">
-                      {customer.add}
-                    </td>
+          {/* Eye Prescription Summary (Multi-glasses or Single) */}
+          {Array.isArray(customer.glassesItems) && customer.glassesItems.length > 0 ? (
+            <div className="space-y-3">
+              {customer.glassesItems.map((item, itemIdx) => {
+                const showReading =
+                  item.usageType === 'distance_reading' ||
+                  hasRxTupleValues(item.readingR) ||
+                  hasRxTupleValues(item.readingL);
+                const itemTotal = (item.framePrice || 0) + (item.lensPrice || 0);
+                return (
+                  <div
+                    key={item.id || itemIdx}
+                    className="rounded-2xl border border-slate-200 dark:border-slate-700 overflow-hidden"
+                  >
+                    <div className="bg-[#f3f9fd] dark:bg-[#1b3042]/60 px-3 py-2 border-b border-slate-200 dark:border-slate-700 flex items-center justify-between gap-2 text-xs">
+                      <span className="font-bold text-slate-800 dark:text-slate-100">
+                        {customer.glassesItems!.length > 1
+                          ? `نظارة ${itemIdx + 1}`
+                          : 'النظارة والمقاسات'}
+                        {item.frame || item.lens
+                          ? ` · ${[item.frame, item.lens].filter(Boolean).join(' · ')}`
+                          : ''}
+                      </span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {item.usageType && (
+                          <span className="font-bold text-[#8f6c1e] dark:text-[#e8cf8b]">
+                            {USAGE_TYPE_LABELS[item.usageType]}
+                          </span>
+                        )}
+                        {itemTotal > 0 && (
+                          <span className="font-bold tabular-nums text-slate-700 dark:text-slate-200">
+                            {itemTotal} ج
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    {showReading && (
+                      <div className="bg-[#f3f9fd]/60 dark:bg-[#1b3042]/40 px-3 py-1 text-[11px] font-bold text-[#8f6c1e] dark:text-[#e8cf8b] border-b border-slate-200 dark:border-slate-700">
+                        مقاس المسافات (Distance)
+                      </div>
+                    )}
+                    <table className="w-full text-center text-xs font-mono-num" dir="ltr">
+                      <thead className="bg-[#e3f2fb] dark:bg-[#1b3042] text-[#8f6c1e] dark:text-[#e8cf8b]">
+                        <tr>
+                          <th className="py-2 px-2"></th>
+                          <th className="py-2 px-2">SPH</th>
+                          <th className="py-2 px-2">CYL</th>
+                          <th className="py-2 px-2">AXIS</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                        <tr>
+                          <td className="py-2 px-2 font-bold">R</td>
+                          {item.r.map((val, idx) => (
+                            <td key={idx} className="py-2 px-2">
+                              {val}
+                            </td>
+                          ))}
+                        </tr>
+                        <tr>
+                          <td className="py-2 px-2 font-bold">L</td>
+                          {item.l.map((val, idx) => (
+                            <td key={idx} className="py-2 px-2">
+                              {val}
+                            </td>
+                          ))}
+                        </tr>
+                      </tbody>
+                    </table>
+                    {showReading && (
+                      <>
+                        <div className="bg-sky-50 dark:bg-sky-950/30 px-3 py-1 text-[11px] font-bold text-sky-800 dark:text-sky-300 border-y border-slate-200 dark:border-slate-700">
+                          مقاس القراءة (Reading)
+                        </div>
+                        <table className="w-full text-center text-xs font-mono-num" dir="ltr">
+                          <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                            <tr>
+                              <td className="py-2 px-2 font-bold text-sky-700 dark:text-sky-300">R</td>
+                              {(item.readingR || ['-', '-', '-']).map((val, idx) => (
+                                <td key={idx} className="py-2 px-2">
+                                  {val}
+                                </td>
+                              ))}
+                            </tr>
+                            <tr>
+                              <td className="py-2 px-2 font-bold text-sky-700 dark:text-sky-300">L</td>
+                              {(item.readingL || ['-', '-', '-']).map((val, idx) => (
+                                <td key={idx} className="py-2 px-2">
+                                  {val}
+                                </td>
+                              ))}
+                            </tr>
+                          </tbody>
+                        </table>
+                      </>
+                    )}
+                    {(item.add || item.ipd) && (
+                      <div
+                        className="bg-[#f3f9fd]/70 dark:bg-[#1b3042]/40 px-3 py-1.5 border-t border-slate-200 dark:border-slate-700 flex items-center justify-center gap-4 text-xs font-mono-num font-bold text-[#8f6c1e] dark:text-[#e8cf8b]"
+                        dir="ltr"
+                      >
+                        {item.add && <span>ADD: {item.add}</span>}
+                        {item.ipd && <span>IPD: {item.ipd}</span>}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-700 overflow-hidden">
+              {customer.usageType && (
+                <div className="bg-[#f3f9fd] dark:bg-[#1b3042]/60 px-3 py-1.5 border-b border-slate-200 dark:border-slate-700 flex items-center justify-between text-xs">
+                  <span className="text-slate-500 dark:text-slate-400">نوع النظارة</span>
+                  <span className="font-bold text-[#8f6c1e] dark:text-[#e8cf8b]">
+                    {USAGE_TYPE_LABELS[customer.usageType]}
+                  </span>
+                </div>
+              )}
+              {(customer.usageType === 'distance_reading' ||
+                hasRxTupleValues(customer.readingR) ||
+                hasRxTupleValues(customer.readingL)) && (
+                <div className="bg-[#f3f9fd]/60 dark:bg-[#1b3042]/40 px-3 py-1 text-[11px] font-bold text-[#8f6c1e] dark:text-[#e8cf8b] border-b border-slate-200 dark:border-slate-700">
+                  مقاس المسافات (Distance)
+                </div>
+              )}
+              <table className="w-full text-center text-xs font-mono-num" dir="ltr">
+                <thead className="bg-[#e3f2fb] dark:bg-[#1b3042] text-[#8f6c1e] dark:text-[#e8cf8b]">
+                  <tr>
+                    <th className="py-2 px-2"></th>
+                    <th className="py-2 px-2">SPH</th>
+                    <th className="py-2 px-2">CYL</th>
+                    <th className="py-2 px-2">AXIS</th>
                   </tr>
-                )}
-                {customer.ipd && (
-                  <tr className="bg-[#f3f9fd]/70 dark:bg-[#1b3042]/40">
-                    <td className="py-1.5 px-2 font-bold text-[#8f6c1e] dark:text-[#e8cf8b]">
-                      IPD
-                    </td>
-                    <td colSpan={3} className="py-1.5 px-2 font-bold">
-                      {customer.ipd}
-                    </td>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  <tr>
+                    <td className="py-2 px-2 font-bold">R</td>
+                    {customer.r.map((val, idx) => (
+                      <td key={idx} className="py-2 px-2">
+                        {val}
+                      </td>
+                    ))}
                   </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
+                  <tr>
+                    <td className="py-2 px-2 font-bold">L</td>
+                    {customer.l.map((val, idx) => (
+                      <td key={idx} className="py-2 px-2">
+                        {val}
+                      </td>
+                    ))}
+                  </tr>
+                  {customer.add && (
+                    <tr className="bg-[#f3f9fd]/70 dark:bg-[#1b3042]/40">
+                      <td className="py-1.5 px-2 font-bold text-[#8f6c1e] dark:text-[#e8cf8b]">
+                        ADD
+                      </td>
+                      <td colSpan={3} className="py-1.5 px-2 font-bold">
+                        {customer.add}
+                      </td>
+                    </tr>
+                  )}
+                  {customer.ipd && (
+                    <tr className="bg-[#f3f9fd]/70 dark:bg-[#1b3042]/40">
+                      <td className="py-1.5 px-2 font-bold text-[#8f6c1e] dark:text-[#e8cf8b]">
+                        IPD
+                      </td>
+                      <td colSpan={3} className="py-1.5 px-2 font-bold">
+                        {customer.ipd}
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+              {(customer.usageType === 'distance_reading' ||
+                hasRxTupleValues(customer.readingR) ||
+                hasRxTupleValues(customer.readingL)) && (
+                <>
+                  <div className="bg-sky-50 dark:bg-sky-950/30 px-3 py-1 text-[11px] font-bold text-sky-800 dark:text-sky-300 border-y border-slate-200 dark:border-slate-700">
+                    مقاس القراءة (Reading)
+                  </div>
+                  <table className="w-full text-center text-xs font-mono-num" dir="ltr">
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                      <tr>
+                        <td className="py-2 px-2 font-bold text-sky-700 dark:text-sky-300">R</td>
+                        {(customer.readingR || ['-', '-', '-']).map((val, idx) => (
+                          <td key={idx} className="py-2 px-2">
+                            {val}
+                          </td>
+                        ))}
+                      </tr>
+                      <tr>
+                        <td className="py-2 px-2 font-bold text-sky-700 dark:text-sky-300">L</td>
+                        {(customer.readingL || ['-', '-', '-']).map((val, idx) => (
+                          <td key={idx} className="py-2 px-2">
+                            {val}
+                          </td>
+                        ))}
+                      </tr>
+                    </tbody>
+                  </table>
+                </>
+              )}
+            </div>
+          )}
 
           {/* Automatic R & L Lens Inventory Check */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -443,6 +624,11 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
               <p className="text-[11px] text-slate-600 dark:text-slate-300">
                 {saleLink.lines.map((l) => `${l.modelName} · ${l.colorName} ×${l.qty}`).join(' · ')}
               </p>
+              {saleLink.branchName && (
+                <p className="text-[11px] font-bold text-[#8f6c1e] dark:text-[#e8cf8b]">
+                  الفرع: {saleLink.branchName}
+                </p>
+              )}
               {saleLink.shortfallNote && (
                 <p className="text-[11px] text-rose-700 dark:text-rose-400 font-semibold">
                   {saleLink.shortfallNote}
@@ -540,7 +726,9 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
                 <span>نسخ الرابط</span>
               </button>
               <a
-                href={`#track-${customer.tok}`}
+                href={trackingUrl.includes('?code=') ? trackingUrl : `#track-${customer.tok}`}
+                target={trackingUrl.includes('?code=') ? '_blank' : undefined}
+                rel={trackingUrl.includes('?code=') ? 'noopener noreferrer' : undefined}
                 className="min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#15232f] text-xs font-semibold inline-flex items-center justify-center gap-1.5"
               >
                 <ExternalLink className="w-4 h-4" />

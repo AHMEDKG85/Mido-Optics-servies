@@ -7,6 +7,8 @@ import {
   DEFAULT_WA_TEMPLATE,
   EyeLensAvailability,
   EyeTuple,
+  FamilyRelationship,
+  InvoiceGlassesItem,
   LensInventorySnapshot,
   LensSheet,
   ORDER_STAGES,
@@ -28,8 +30,10 @@ import {
   WebProductCategory,
 } from '../types/optics';
 import {
+  buildStandaloneTrackingUrl,
   deriveTrackingCode,
   sanitizeTrackingPin,
+  sanitizeTrackingPortalUrl,
 } from './trackingSync';
 
 export function clampNumber(value: unknown, min = 0, max = 10_000_000): number {
@@ -130,13 +134,35 @@ export function resolveCustomerTrackingUrl(params: {
   pathname: string;
   customer: Pick<CustomerRecord, 'id' | 'tok'>;
   publicBaseUrl?: string;
+  trackingPortalUrl?: string;
 }): string {
+  const cleanPortal = sanitizeTrackingPortalUrl(params.trackingPortalUrl);
+  if (cleanPortal) {
+    return buildStandaloneTrackingUrl(cleanPortal, deriveTrackingCode(params.customer));
+  }
   return buildTrackingUrl(
     params.origin,
     params.pathname,
     params.customer.tok,
     params.publicBaseUrl
   );
+}
+
+function appendStandaloneCredentialsIfMissing(params: {
+  rawTemplate: string;
+  renderedText: string;
+  trackingUrl: string;
+  trackingCode: string;
+  trackingPin: string;
+}): string {
+  const { rawTemplate, renderedText, trackingUrl, trackingCode, trackingPin } = params;
+  const usesStandalonePortal = trackingUrl.includes('?code=');
+  const templateExplicitlyHasTokens =
+    rawTemplate.includes('{code}') && rawTemplate.includes('{pin}');
+  if (!usesStandalonePortal || templateExplicitlyHasTokens || !trackingCode || !trackingPin) {
+    return renderedText;
+  }
+  return `${renderedText}\nرمز التتبع: ${trackingCode} | كلمة المرور (PIN): ${trackingPin}`;
 }
 
 export function renderWhatsAppMessage(params: {
@@ -165,7 +191,7 @@ export function renderWhatsAppMessage(params: {
   const trackingPin = sanitizeTrackingPin(customer.trackingPin);
   const rawTpl = template || DEFAULT_WA_TEMPLATE;
 
-  return rawTpl
+  const rendered = rawTpl
     .replaceAll('{name}', customer.name || 'عميلنا العزيز')
     .replaceAll('{status}', stageLabel)
     .replaceAll('{link}', trackingUrl)
@@ -175,6 +201,14 @@ export function renderWhatsAppMessage(params: {
     .replaceAll('{lens}', customer.lens || 'العدسات المختارة')
     .replaceAll('{rest}', String(remaining))
     .replaceAll('{shop}', shopName);
+
+  return appendStandaloneCredentialsIfMissing({
+    rawTemplate: rawTpl,
+    renderedText: rendered,
+    trackingUrl,
+    trackingCode,
+    trackingPin,
+  });
 }
 
 export function renderReadyPickupMessage(params: {
@@ -203,7 +237,7 @@ export function renderReadyPickupMessage(params: {
       : '';
   const trackingPin = sanitizeTrackingPin(params.customer.trackingPin);
   const tpl = (params.template || '').trim() || DEFAULT_READY_WA_TEMPLATE;
-  return tpl
+  const rendered = tpl
     .replaceAll('{name}', params.customer.name || 'عميلنا العزيز')
     .replaceAll('{shop}', shop)
     .replaceAll('{details}', detailsLine)
@@ -214,6 +248,14 @@ export function renderReadyPickupMessage(params: {
     .replaceAll('{code}', trackingCode)
     .replaceAll('{pin}', trackingPin)
     .replaceAll('{link}', params.trackingUrl);
+
+  return appendStandaloneCredentialsIfMissing({
+    rawTemplate: tpl,
+    renderedText: rendered,
+    trackingUrl: params.trackingUrl,
+    trackingCode,
+    trackingPin,
+  });
 }
 
 export function buildSmsUrl(phone: string, message: string): string {
@@ -551,10 +593,160 @@ export function sanitizeIpd(raw: unknown): string {
 }
 
 export function normalizeUsageType(raw: unknown): UsageType {
-  if (raw === 'distance' || raw === 'reading') {
+  if (raw === 'distance' || raw === 'reading' || raw === 'distance_reading') {
     return raw;
   }
   return '';
+}
+
+export function normalizeCustomerFamilyRole(raw: unknown): FamilyRelationship | '' {
+  if (
+    raw === 'father' ||
+    raw === 'mother' ||
+    raw === 'brother' ||
+    raw === 'sister' ||
+    raw === 'son'
+  ) {
+    return raw;
+  }
+  return '';
+}
+
+export function sanitizeOptionalEyeTuple(arr: unknown): EyeTuple | null {
+  if (!Array.isArray(arr)) return null;
+  const tuple = sanitizeEyeTuple(arr);
+  const hasVal = tuple.some((c) => c !== '-' && c !== '');
+  return hasVal ? tuple : null;
+}
+
+export function createEmptyGlassesItem(usageType: UsageType = ''): InvoiceGlassesItem {
+  return {
+    id: `gl_${Date.now()}_${generateToken(4)}`,
+    frame: '',
+    lens: '',
+    framePrice: 0,
+    lensPrice: 0,
+    usageType,
+    r: ['-', '-', '-'],
+    l: ['-', '-', '-'],
+    readingR: null,
+    readingL: null,
+    add: '',
+    ipd: '',
+  };
+}
+
+export function normalizeGlassesItem(
+  raw: unknown,
+  fallbackIndex = 0
+): InvoiceGlassesItem | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const usageType = normalizeUsageType(obj.usageType);
+  const readingR = sanitizeOptionalEyeTuple(obj.readingR);
+  const readingL = sanitizeOptionalEyeTuple(obj.readingL);
+  const add = sanitizeAddPower(obj.add);
+  const ipd = sanitizeIpd(obj.ipd);
+  const invVariantId = String(obj.invVariantId ?? '').trim().slice(0, 128);
+  const invQtyRaw = Number(obj.invQty);
+  const invQty =
+    Number.isFinite(invQtyRaw) && invQtyRaw > 0
+      ? Math.min(100, Math.trunc(invQtyRaw))
+      : undefined;
+
+  return {
+    id: sanitizeId(obj.id || `gl_${fallbackIndex}`, 'gl'),
+    frame: String(obj.frame ?? '').trim().slice(0, 120),
+    lens: String(obj.lens ?? '').trim().slice(0, 120),
+    framePrice: clampNumber(obj.framePrice),
+    lensPrice: clampNumber(obj.lensPrice),
+    usageType,
+    r: sanitizeEyeTuple(obj.r),
+    l: sanitizeEyeTuple(obj.l),
+    readingR: usageType === 'distance_reading' || readingR ? readingR : null,
+    readingL: usageType === 'distance_reading' || readingL ? readingL : null,
+    ...(add ? { add } : {}),
+    ...(ipd ? { ipd } : {}),
+    ...(invVariantId ? { invVariantId } : {}),
+    ...(invQty ? { invQty } : {}),
+  };
+}
+
+export function normalizeGlassesItems(raw: unknown): InvoiceGlassesItem[] {
+  if (!Array.isArray(raw)) return [];
+  const list: InvoiceGlassesItem[] = [];
+  for (let i = 0; i < Math.min(raw.length, 15); i += 1) {
+    const normalized = normalizeGlassesItem(raw[i], i);
+    if (normalized) list.push(normalized);
+  }
+  return list;
+}
+
+export function summarizeGlassesItems(items: InvoiceGlassesItem[]): {
+  frame: string;
+  lens: string;
+  framePrice: number;
+  lensPrice: number;
+  usageType: UsageType;
+  r: EyeTuple;
+  l: EyeTuple;
+  readingR: EyeTuple | null;
+  readingL: EyeTuple | null;
+  add: string;
+  ipd: string;
+} {
+  if (!items || items.length === 0) {
+    return {
+      frame: '',
+      lens: '',
+      framePrice: 0,
+      lensPrice: 0,
+      usageType: '',
+      r: ['-', '-', '-'],
+      l: ['-', '-', '-'],
+      readingR: null,
+      readingL: null,
+      add: '',
+      ipd: '',
+    };
+  }
+  const primary = items[0];
+  const frameSummary = items
+    .map((it) => it.frame.trim())
+    .filter(Boolean)
+    .join(' + ')
+    .slice(0, 120);
+  const lensSummary = items
+    .map((it) => it.lens.trim())
+    .filter(Boolean)
+    .join(' + ')
+    .slice(0, 120);
+  const framePrice =
+    Math.round(items.reduce((sum, it) => sum + clampNumber(it.framePrice), 0) * 100) / 100;
+  const lensPrice =
+    Math.round(items.reduce((sum, it) => sum + clampNumber(it.lensPrice), 0) * 100) / 100;
+
+  const usageSet = new Set(items.map((it) => it.usageType).filter(Boolean));
+  let usageType: UsageType = primary.usageType;
+  if (usageSet.has('distance_reading') || (usageSet.has('distance') && usageSet.has('reading'))) {
+    usageType = 'distance_reading';
+  } else if (usageSet.size === 1) {
+    usageType = Array.from(usageSet)[0] as UsageType;
+  }
+
+  return {
+    frame: frameSummary,
+    lens: lensSummary,
+    framePrice,
+    lensPrice,
+    usageType,
+    r: sanitizeEyeTuple(primary.r),
+    l: sanitizeEyeTuple(primary.l),
+    readingR: primary.readingR ? sanitizeOptionalEyeTuple(primary.readingR) : null,
+    readingL: primary.readingL ? sanitizeOptionalEyeTuple(primary.readingL) : null,
+    add: sanitizeAddPower(primary.add),
+    ipd: sanitizeIpd(primary.ipd),
+  };
 }
 
 export function normalizeCustomerRecord(raw: unknown): CustomerRecord | null {
@@ -576,6 +768,13 @@ export function normalizeCustomerRecord(raw: unknown): CustomerRecord | null {
     hist[0] = Date.parse(parsedDate) || Date.now();
   }
 
+  const readingR = sanitizeOptionalEyeTuple(obj.readingR);
+  const readingL = sanitizeOptionalEyeTuple(obj.readingL);
+  const glassesItems = normalizeGlassesItems(obj.glassesItems);
+  const customerProfileIdRaw = String(obj.customerProfileId ?? '').trim();
+  const familyIdRaw = String(obj.familyId ?? '').trim();
+  const familyRole = normalizeCustomerFamilyRole(obj.familyRole);
+
   return {
     id: sanitizeId(obj.id),
     ownerId: obj.ownerId ? String(obj.ownerId).slice(0, 128) : undefined,
@@ -591,6 +790,14 @@ export function normalizeCustomerRecord(raw: unknown): CustomerRecord | null {
     photo: safePhoto,
     r: sanitizeEyeTuple(obj.r),
     l: sanitizeEyeTuple(obj.l),
+    ...(readingR ? { readingR } : {}),
+    ...(readingL ? { readingL } : {}),
+    ...(glassesItems.length > 0 ? { glassesItems } : {}),
+    ...(customerProfileIdRaw
+      ? { customerProfileId: sanitizeId(customerProfileIdRaw, 'cp').slice(0, 64) }
+      : {}),
+    ...(familyIdRaw ? { familyId: sanitizeId(familyIdRaw, 'fam').slice(0, 64) } : {}),
+    ...(familyRole ? { familyRole } : {}),
     add: sanitizeAddPower(obj.add),
     ipd: sanitizeIpd(obj.ipd),
     birthday: sanitizeBirthday(obj.birthday),
@@ -1360,7 +1567,18 @@ export function buildReceiptShareSummary(params: {
   if (customer) {
     const invoiceNumber = `INV-${customer.id.slice(-8).toUpperCase()}`;
     const rest = calculateRemaining(customer.total, customer.paid);
-    const details = [customer.frame, customer.lens].filter(Boolean).join(' · ');
+    const items = Array.isArray(customer.glassesItems) && customer.glassesItems.length > 0
+      ? customer.glassesItems
+      : null;
+    const details = items && items.length > 1
+      ? items
+          .map((it, idx) => {
+            const label = [it.frame, it.lens].filter(Boolean).join(' · ') || `نظارة ${idx + 1}`;
+            const u = it.usageType ? ` (${USAGE_TYPE_LABELS[it.usageType]})` : '';
+            return `${idx + 1}. ${label}${u}`;
+          })
+          .join(' | ')
+      : [customer.frame, customer.lens].filter(Boolean).join(' · ');
     const trackingCode = deriveTrackingCode(customer);
     const trackingPin = sanitizeTrackingPin(customer.trackingPin);
     return [
@@ -2525,11 +2743,7 @@ export function classifyFirestoreSyncError(error: unknown, emailVerified?: boole
       rawCode = 'permission-denied';
     } else if (lower.includes('unauthenticated')) {
       rawCode = 'unauthenticated';
-    } else if (
-      lower.includes('offline') ||
-      lower.includes('unavailable') ||
-      lower.includes('could not reach cloud firestore backend')
-    ) {
+    } else if (lower.includes('offline') || lower.includes('unavailable')) {
       rawCode = 'unavailable';
     } else if (lower.includes('failed-precondition') || lower.includes('requires an index')) {
       rawCode = 'failed-precondition';

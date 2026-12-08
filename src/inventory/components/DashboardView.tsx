@@ -4,6 +4,7 @@ import {
   ArrowDownLeft,
   ArrowUpRight,
   BarChart3,
+  Building2,
   ClipboardCheck,
   FolderCog,
   Glasses,
@@ -13,7 +14,16 @@ import {
   Search,
 } from 'lucide-react';
 import { getInvDict, getMovementTypeLabel, getSourceLabel } from '../i18n';
-import { InvLanguage, InvMovement, InvSectionTab, InvVariant } from '../types';
+import { getBranchDisplayName, resolveVariantBranchQty } from '../lib/branches';
+import {
+  ALL_BRANCHES_ID,
+  InvBranch,
+  InvBranchStock,
+  InvLanguage,
+  InvMovement,
+  InvSectionTab,
+  InvVariant,
+} from '../types';
 
 interface DashboardViewProps {
   lang: InvLanguage;
@@ -23,6 +33,12 @@ interface DashboardViewProps {
   outOfStockCount: number;
   lowStockAlerts: InvVariant[];
   recentMovements: InvMovement[];
+  branches?: InvBranch[];
+  branchStock?: InvBranchStock[];
+  variants?: InvVariant[];
+  activeBranchId?: string;
+  onSelectBranch?: (branchId: string) => void;
+  onOpenBranchesTab?: () => void;
   onNavigateTab: (tab: InvSectionTab) => void;
   onOpenAddProduct: () => void;
   onFocusSearch: () => void;
@@ -37,6 +53,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   outOfStockCount,
   lowStockAlerts,
   recentMovements,
+  branches = [],
+  branchStock = [],
+  variants = [],
+  activeBranchId = ALL_BRANCHES_ID,
+  onSelectBranch,
+  onOpenBranchesTab,
   onNavigateTab,
   onOpenAddProduct,
   onFocusSearch,
@@ -55,8 +77,75 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     (m) => m.type === 'deduct' || m.type === 'damaged' || m.type === 'missing'
   );
 
+  const activeBranches = branches
+    .filter((b) => b.status === 'active')
+    .sort((a, b) => a.sortOrder - b.sortOrder);
+
   return (
     <div className="space-y-6">
+      {/* Multi-Branch Stock Overview */}
+      {activeBranches.length > 1 && (
+        <section className="rounded-2xl border border-[#c9a24b]/25 bg-white dark:bg-[#15232f] p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Building2 className="w-4 h-4 text-[#c9a24b]" />
+              <h2 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                {lang === 'en' ? 'Branch Stock Overview' : 'نظرة عامة على أرصدة الفروع'}
+              </h2>
+            </div>
+            {onOpenBranchesTab && (
+              <button
+                type="button"
+                onClick={onOpenBranchesTab}
+                className="text-xs font-bold text-[#8f6c1e] dark:text-[#e8cf8b] hover:underline cursor-pointer"
+              >
+                {lang === 'en' ? 'Manage Branches' : 'إدارة الفروع'}
+              </button>
+            )}
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+            {activeBranches.map((branch) => {
+              let units = 0;
+              let value = 0;
+              for (const v of variants) {
+                if (v.status !== 'active') continue;
+                const q = resolveVariantBranchQty({ variant: v, branchId: branch.id, branchStock });
+                units += q;
+                value += q * (v.price || 0);
+              }
+              const isSelected = activeBranchId === branch.id;
+              return (
+                <button
+                  key={branch.id}
+                  type="button"
+                  onClick={() => onSelectBranch?.(isSelected ? ALL_BRANCHES_ID : branch.id)}
+                  className={`text-start rounded-xl border p-3 transition cursor-pointer ${
+                    isSelected
+                      ? 'border-[#c9a24b] bg-[#fbf6ea] dark:bg-[#1f2c39]'
+                      : 'border-slate-200 dark:border-slate-700 bg-[#f3f9fd]/50 dark:bg-[#0d1722] hover:border-[#c9a24b]/60'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono text-[11px] font-bold text-[#8f6c1e] dark:text-[#e8cf8b]">
+                      {branch.code}
+                    </span>
+                    <span className="text-sm font-extrabold tabular-nums text-slate-900 dark:text-white">
+                      {units} {lang === 'en' ? 'pcs' : 'قطعة'}
+                    </span>
+                  </div>
+                  <p className="text-xs font-bold text-slate-800 dark:text-slate-100 truncate mt-1">
+                    {getBranchDisplayName(branch, lang)}
+                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
+                    {value.toLocaleString(lang === 'en' ? 'en-US' : 'ar-EG')} {lang === 'en' ? 'EGP' : 'ج.م'}
+                  </p>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
       {/* KPI Cards */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
         {[
@@ -259,7 +348,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         {m.modelName} · {m.colorName}
                       </p>
                       <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                        {getMovementTypeLabel(m.type, lang)} · {getSourceLabel(m.source, lang)}
+                        {getMovementTypeLabel(m.type, lang)}
+                        {m.branchName ? ` · ${m.branchName}` : ''}
+                        {' · '}
+                        {getSourceLabel(m.source, lang)}
                       </p>
                     </div>
                   </div>

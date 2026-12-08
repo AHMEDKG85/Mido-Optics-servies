@@ -12,9 +12,17 @@ import {
   X,
 } from 'lucide-react';
 import { getInvDict } from '../i18n';
+import {
+  getBranchDisplayName,
+  getVariantBranchBreakdown,
+  resolveVariantBranchQty,
+} from '../lib/branches';
 import { downloadBarcodeLabelsPdf, openBarcodeLabelsPrintWindow, variantsToPrintableLabels } from '../lib/labelPdf';
 import { searchInventoryVariants } from '../lib/search';
 import {
+  DEFAULT_MAIN_BRANCH_ID,
+  InvBranch,
+  InvBranchStock,
   InvCategory,
   InvLanguage,
   InvModel,
@@ -29,6 +37,10 @@ interface ProductsViewProps {
   categories: InvCategory[];
   models: InvModel[];
   variants: InvVariant[];
+  branches?: InvBranch[];
+  branchStock?: InvBranchStock[];
+  activeBranchId?: string;
+  effectiveBranchId?: string;
   imageMap: Map<string, string>;
   settings: InvSettings;
   searchQuery: string;
@@ -45,6 +57,8 @@ interface ProductsViewProps {
     price: number;
     barcode?: string;
     lowStockThreshold: number;
+    branchId?: string;
+    branchName?: string;
   }) => Promise<unknown>;
   onUpdateVariant: (params: {
     variantId: string;
@@ -58,6 +72,10 @@ interface ProductsViewProps {
     toVariantId: string;
     quantity: number;
     reason: string;
+    fromBranchId?: string;
+    toBranchId?: string;
+    fromBranchName?: string;
+    toBranchName?: string;
   }) => Promise<unknown>;
   onToast: (msg: string) => void;
   recentlyCreatedVariants?: InvVariant[];
@@ -69,6 +87,9 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
   categories,
   models,
   variants,
+  branches = [],
+  branchStock = [],
+  effectiveBranchId = DEFAULT_MAIN_BRANCH_ID,
   imageMap,
   settings,
   searchQuery,
@@ -90,6 +111,9 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
   const activeCategories = categories.filter((c) => c.status === 'active');
   const activeModels = models.filter((m) => m.status === 'active');
   const activeVariants = variants.filter((v) => v.status === 'active');
+  const activeBranches = branches
+    .filter((b) => b.status === 'active')
+    .sort((a, b) => a.sortOrder - b.sortOrder);
 
   // Stock Op Modal State
   const [opTarget, setOpTarget] = useState<{
@@ -98,6 +122,9 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
   } | null>(null);
   const [opQty, setOpQty] = useState('1');
   const [opReason, setOpReason] = useState('');
+  const [opBranchId, setOpBranchId] = useState(effectiveBranchId);
+  const [transferFromBranchId, setTransferFromBranchId] = useState(effectiveBranchId);
+  const [transferToBranchId, setTransferToBranchId] = useState(effectiveBranchId);
   const [transferToVariantId, setTransferToVariantId] = useState('');
   const [opBusy, setOpBusy] = useState(false);
 
@@ -108,6 +135,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
   const [newVarPrice, setNewVarPrice] = useState('');
   const [newVarThreshold, setNewVarThreshold] = useState(String(settings.defaultLowStockThreshold));
   const [newVarBarcode, setNewVarBarcode] = useState('');
+  const [newVarBranchId, setNewVarBranchId] = useState(effectiveBranchId);
 
   // Edit Variant Modal
   const [editingVariant, setEditingVariant] = useState<InvVariant | null>(null);
@@ -168,11 +196,26 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
     variant: InvVariant,
     mode: 'add' | 'deduct' | 'adjust' | 'damaged' | 'missing' | 'transfer'
   ) => {
+    const startBranchId = effectiveBranchId || activeBranches[0]?.id || DEFAULT_MAIN_BRANCH_ID;
+    const otherBranch = activeBranches.find((b) => b.id !== startBranchId);
+    const branchQty =
+      activeBranches.length > 0
+        ? resolveVariantBranchQty({ variant, branchId: startBranchId, branchStock })
+        : variant.qty;
+
     setOpTarget({ variant, mode });
-    setOpQty(mode === 'adjust' ? String(variant.qty) : '1');
+    setOpBranchId(startBranchId);
+    setTransferFromBranchId(startBranchId);
+    setTransferToBranchId(otherBranch ? otherBranch.id : startBranchId);
+    setOpQty(mode === 'adjust' ? String(branchQty) : '1');
     setOpReason('');
-    const firstOther = activeVariants.find((v) => v.id !== variant.id);
-    setTransferToVariantId(firstOther?.id || '');
+
+    if (otherBranch) {
+      setTransferToVariantId(variant.id);
+    } else {
+      const firstOther = activeVariants.find((v) => v.id !== variant.id);
+      setTransferToVariantId(firstOther?.id || '');
+    }
   };
 
   const handleSubmitStockOp = async (e: React.FormEvent) => {
@@ -182,19 +225,28 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
     try {
       const qtyNum = Math.max(0, Math.trunc(Number(opQty) || 0));
       if (opTarget.mode === 'transfer') {
+        const fromB = activeBranches.find((b) => b.id === transferFromBranchId);
+        const toB = activeBranches.find((b) => b.id === transferToBranchId);
         await onTransferStock({
           fromVariantId: opTarget.variant.id,
           toVariantId: transferToVariantId,
           quantity: qtyNum,
           reason: opReason,
+          fromBranchId: fromB?.id || transferFromBranchId || DEFAULT_MAIN_BRANCH_ID,
+          toBranchId: toB?.id || transferToBranchId || DEFAULT_MAIN_BRANCH_ID,
+          fromBranchName: fromB ? getBranchDisplayName(fromB, lang) : undefined,
+          toBranchName: toB ? getBranchDisplayName(toB, lang) : undefined,
         });
         onToast(lang === 'en' ? 'Stock transferred' : 'تم تحويل الكمية بنجاح');
       } else {
+        const targetB = activeBranches.find((b) => b.id === opBranchId);
         await onAdjustStock({
           variantId: opTarget.variant.id,
           operation: opTarget.mode,
           quantity: qtyNum,
           reason: opReason,
+          branchId: targetB?.id || opBranchId || DEFAULT_MAIN_BRANCH_ID,
+          branchName: targetB ? getBranchDisplayName(targetB, lang) : undefined,
         });
         onToast(lang === 'en' ? 'Stock updated' : 'تم تحديث المخزون وتسجيل الحركة');
       }
@@ -211,6 +263,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
     if (!addingVariantModel || !newVarColor.trim()) return;
     setOpBusy(true);
     try {
+      const targetB = activeBranches.find((b) => b.id === newVarBranchId);
       await onAddVariantToModel({
         modelId: addingVariantModel.id,
         colorName: newVarColor.trim(),
@@ -221,6 +274,8 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
           0,
           Math.trunc(Number(newVarThreshold) || settings.defaultLowStockThreshold)
         ),
+        branchId: targetB?.id || newVarBranchId || DEFAULT_MAIN_BRANCH_ID,
+        branchName: targetB ? getBranchDisplayName(targetB, lang) : undefined,
       });
       setAddingVariantModel(null);
       setNewVarColor('');
@@ -456,6 +511,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                         );
                         setNewVarThreshold(String(settings.defaultLowStockThreshold));
                         setNewVarBarcode('');
+                        setNewVarBranchId(effectiveBranchId || activeBranches[0]?.id || DEFAULT_MAIN_BRANCH_ID);
                       }}
                       className="min-h-[36px] px-3 rounded-xl border border-[#c9a24b] bg-[#fbf6ea] dark:bg-[#1f2c39] text-[#8f6c1e] dark:text-[#e8cf8b] text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
                     >
@@ -559,6 +615,17 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                               >
                                 {v.qty}
                               </span>
+                              {activeBranches.length > 1 && (
+                                <div className="mt-1 text-[10px] text-slate-500 dark:text-slate-400 font-mono-num whitespace-nowrap">
+                                  {getVariantBranchBreakdown({
+                                    variant: v,
+                                    branches: activeBranches,
+                                    branchStock,
+                                  })
+                                    .map((b) => `${b.branch.code}:${b.qty}`)
+                                    .join(' · ')}
+                                </div>
+                              )}
                             </td>
                             <td className="px-3 py-2.5 text-center tabular-nums text-slate-500 dark:text-slate-400">
                               {v.lowStockThreshold}
@@ -693,7 +760,15 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                     type="button"
                     onClick={() => {
                       setOpTarget({ ...opTarget, mode });
-                      setOpQty(mode === 'adjust' ? String(opTarget.variant.qty) : '1');
+                      const currentBranchQty =
+                        activeBranches.length > 0
+                          ? resolveVariantBranchQty({
+                              variant: opTarget.variant,
+                              branchId: opBranchId,
+                              branchStock,
+                            })
+                          : opTarget.variant.qty;
+                      setOpQty(mode === 'adjust' ? String(currentBranchQty) : '1');
                     }}
                     className={`min-h-[36px] px-2 rounded-xl border text-[11px] font-bold cursor-pointer ${
                       opTarget.mode === mode
@@ -706,25 +781,146 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                 ))}
               </div>
 
-              {opTarget.mode === 'transfer' && (
+              {opTarget.mode !== 'transfer' && activeBranches.length > 0 && (
                 <div>
                   <label className="text-xs font-semibold block mb-1">
-                    {lang === 'en' ? 'Destination Variant' : 'الصنف المستلم للتحويل'}
+                    {lang === 'en' ? 'Target Branch' : 'الفرع'}
                   </label>
                   <select
-                    required
-                    value={transferToVariantId}
-                    onChange={(e) => setTransferToVariantId(e.target.value)}
+                    value={opBranchId}
+                    onChange={(e) => {
+                      const nextBranch = e.target.value;
+                      setOpBranchId(nextBranch);
+                      if (opTarget.mode === 'adjust') {
+                        const q = resolveVariantBranchQty({
+                          variant: opTarget.variant,
+                          branchId: nextBranch,
+                          branchStock,
+                        });
+                        setOpQty(String(q));
+                      }
+                    }}
                     className="w-full min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0d1722] text-xs"
                   >
-                    {activeVariants
-                      .filter((v) => v.id !== opTarget.variant.id)
-                      .map((v) => (
-                        <option key={v.id} value={v.id}>
-                          {v.modelName} · {v.colorName} ({v.qty}) [{v.barcode}]
+                    {activeBranches.map((b) => {
+                      const bQty = resolveVariantBranchQty({
+                        variant: opTarget.variant,
+                        branchId: b.id,
+                        branchStock,
+                      });
+                      return (
+                        <option key={b.id} value={b.id}>
+                          [{b.code}] {getBranchDisplayName(b, lang)} ({bQty})
                         </option>
-                      ))}
+                      );
+                    })}
                   </select>
+                </div>
+              )}
+
+              {opTarget.mode === 'transfer' && (
+                <div className="space-y-3">
+                  {activeBranches.length > 0 && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="text-xs font-semibold block mb-1">
+                          {lang === 'en' ? 'From Branch' : 'من فرع'}
+                        </label>
+                        <select
+                          value={transferFromBranchId}
+                          onChange={(e) => {
+                            const nextFrom = e.target.value;
+                            setTransferFromBranchId(nextFrom);
+                            if (
+                              nextFrom === transferToBranchId &&
+                              transferToVariantId === opTarget.variant.id
+                            ) {
+                              const fallback = activeVariants.find(
+                                (v) => v.id !== opTarget.variant.id
+                              );
+                              setTransferToVariantId(fallback?.id || '');
+                            }
+                          }}
+                          className="w-full min-h-[40px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0d1722] text-xs"
+                        >
+                          {activeBranches.map((b) => {
+                            const bQty = resolveVariantBranchQty({
+                              variant: opTarget.variant,
+                              branchId: b.id,
+                              branchStock,
+                            });
+                            return (
+                              <option key={b.id} value={b.id}>
+                                [{b.code}] {getBranchDisplayName(b, lang)} ({bQty})
+                              </option>
+                            );
+                          })}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="text-xs font-semibold block mb-1">
+                          {lang === 'en' ? 'To Branch' : 'إلى فرع'}
+                        </label>
+                        <select
+                          value={transferToBranchId}
+                          onChange={(e) => {
+                            const nextTo = e.target.value;
+                            setTransferToBranchId(nextTo);
+                            if (
+                              transferFromBranchId === nextTo &&
+                              transferToVariantId === opTarget.variant.id
+                            ) {
+                              const fallback = activeVariants.find(
+                                (v) => v.id !== opTarget.variant.id
+                              );
+                              setTransferToVariantId(fallback?.id || '');
+                            }
+                          }}
+                          className="w-full min-h-[40px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0d1722] text-xs"
+                        >
+                          {activeBranches.map((b) => (
+                            <option key={b.id} value={b.id}>
+                              [{b.code}] {getBranchDisplayName(b, lang)}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                  )}
+
+                  <div>
+                    <label className="text-xs font-semibold block mb-1">
+                      {lang === 'en' ? 'Destination Variant' : 'الصنف المستلم للتحويل'}
+                    </label>
+                    <select
+                      required
+                      value={transferToVariantId}
+                      onChange={(e) => setTransferToVariantId(e.target.value)}
+                      className="w-full min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0d1722] text-xs"
+                    >
+                      {activeVariants
+                        .filter(
+                          (v) =>
+                            transferFromBranchId !== transferToBranchId ||
+                            v.id !== opTarget.variant.id
+                        )
+                        .map((v) => {
+                          const destQty =
+                            activeBranches.length > 0
+                              ? resolveVariantBranchQty({
+                                  variant: v,
+                                  branchId: transferToBranchId,
+                                  branchStock,
+                                })
+                              : v.qty;
+                          return (
+                            <option key={v.id} value={v.id}>
+                              {v.modelName} · {v.colorName} ({destQty}) [{v.barcode}]
+                            </option>
+                          );
+                        })}
+                    </select>
+                  </div>
                 </div>
               )}
 
@@ -862,6 +1058,24 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                   className="w-full min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0d1722] text-sm font-mono-num"
                 />
               </div>
+              {activeBranches.length > 0 && (
+                <div>
+                  <label className="text-xs font-semibold block mb-1">
+                    {lang === 'en' ? 'Initial Stock Branch' : 'فرع الكمية الافتتاحية'}
+                  </label>
+                  <select
+                    value={newVarBranchId}
+                    onChange={(e) => setNewVarBranchId(e.target.value)}
+                    className="w-full min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0d1722] text-xs"
+                  >
+                    {activeBranches.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        [{b.code}] {getBranchDisplayName(b, lang)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
               <div className="flex gap-2 pt-2">
                 <button
                   type="submit"

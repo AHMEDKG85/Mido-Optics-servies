@@ -19,6 +19,7 @@ import { StatsDashboardPage } from './components/StatsDashboardPage';
 import { SyncStatusPage } from './components/SyncStatusPage';
 import { SettingsPage } from './components/SettingsPage';
 import { CustomerFormModal } from './components/CustomerFormModal';
+import { CustomerProfileModal } from './components/CustomerProfileModal';
 import { GlassesCatalogPage } from './components/GlassesCatalogPage';
 import { RepairFormModal } from './components/RepairFormModal';
 import { OrderDetailModal } from './components/OrderDetailModal';
@@ -34,11 +35,13 @@ import firebaseConfig from '../firebase-applet-config.json';
 import { signInWithGoogle, signOutUser } from './lib/firebase';
 import {
   AppPage,
+  CustomerProfile,
   CustomerRecord,
   NavPage,
   OrderFeedbackRecord,
   RepairRecord,
 } from './types/optics';
+import { resolveInvoiceProfileId } from './utils/family';
 import {
   AuthErrorSummary,
   buildFeedbackWhatsAppDispatch,
@@ -123,6 +126,12 @@ function MidoOpticsApp() {
   );
   const [formOpen, setFormOpen] = useState(false);
   const [editingCustomer, setEditingCustomer] = useState<CustomerRecord | null>(null);
+  const [preselectedProfile, setPreselectedProfile] = useState<CustomerProfile | null>(null);
+  const [profileModalState, setProfileModalState] = useState<{
+    open: boolean;
+    profileId: string | null;
+    tab: 'info' | 'invoices' | 'family' | 'family-history';
+  }>({ open: false, profileId: null, tab: 'info' });
   const [preselectedVariantForNewCustomer, setPreselectedVariantForNewCustomer] =
     useState<InvVariant | null>(null);
   const [repairFormOpen, setRepairFormOpen] = useState(false);
@@ -283,6 +292,7 @@ function MidoOpticsApp() {
         pathname,
         customer: record,
         publicBaseUrl: store.settings.publicBaseUrl,
+        trackingPortalUrl: store.settings.trackingPortalUrl,
       });
       const dispatch = buildStageWhatsAppDispatch({
         customer: record,
@@ -340,6 +350,7 @@ function MidoOpticsApp() {
       store.settings.readyWaTemplate,
       store.settings.shopName,
       store.settings.publicBaseUrl,
+      store.settings.trackingPortalUrl,
     ]
   );
 
@@ -410,64 +421,46 @@ function MidoOpticsApp() {
 
   const handleOpenAdd = () => {
     setEditingCustomer(null);
+    setPreselectedProfile(null);
     setPreselectedVariantForNewCustomer(null);
     setFormOpen(true);
   };
 
   const handleOpenEdit = (customer: CustomerRecord) => {
+    setPreselectedProfile(null);
     setPreselectedVariantForNewCustomer(null);
     setEditingCustomer(customer);
     setFormOpen(true);
   };
 
-  const handleSaveCustomer = async (
+  const handleSaveCustomer = (
     input: CustomerInput,
     inventoryLines?: InvSaleLine[],
-    options?: { confirmSaleNow?: boolean }
+    branchId?: string
   ) => {
-    const confirmNow = Boolean(options?.confirmSaleNow && inventoryLines && inventoryLines.length > 0);
-    const { record, isNew } = store.saveCustomer({
-      ...input,
-      ...(confirmNow ? { confirmDelivered: true } : {}),
-    });
-    let saleResultMsg = '';
-
+    const { record, isNew } = store.saveCustomer(input);
     if (inventoryLines !== undefined) {
-      try {
-        await inventoryStore.upsertSaleLink(record.id, inventoryLines);
-        if (confirmNow) {
-          const deductRes = await inventoryStore.deductSaleForCustomer(record.id);
-          if (deductRes.status === 'deducted') {
-            saleResultMsg = 'تم تأكيد البيع وخصم النظارة من المخزون تلقائياً';
-          } else if (deductRes.status === 'shortfall' && deductRes.message) {
-            saleResultMsg = deductRes.message;
-          } else if (deductRes.status === 'queued' && deductRes.message) {
-            saleResultMsg = deductRes.message;
-          }
-        }
-      } catch (err) {
-        saleResultMsg = err instanceof Error ? err.message : 'تعذر تحديث ربط المخزون';
-      }
+      const branch = inventoryStore.branches.find((b) => b.id === branchId);
+      const branchName = branch ? branch.nameAr || branch.name : undefined;
+      void inventoryStore.upsertSaleLink(record.id, inventoryLines, branchId, branchName).catch(() => {});
     }
-
     setFormOpen(false);
     setEditingCustomer(null);
+    setPreselectedProfile(null);
     setPreselectedVariantForNewCustomer(null);
 
     if (isNew) {
       if (store.settings.autoWhatsApp) {
         prepareWhatsAppDispatch(record, { autoDownloadImage: true, copyImage: true });
         navigate('orders');
-        showToast(
-          saleResultMsg ||
-            'تم حفظ العميل وتنزيل صورة الوصل وتجهيزها للإرسال مع رابط المتابعة'
-        );
+        showToast('تم حفظ العميل وتنزيل صورة الوصل وتجهيزها للإرسال مع رابط المتابعة');
       } else {
         const trackingUrl = resolveCustomerTrackingUrl({
           origin: window.location.origin,
           pathname: window.location.pathname,
           customer: record,
           publicBaseUrl: store.settings.publicBaseUrl,
+          trackingPortalUrl: store.settings.trackingPortalUrl,
         });
         void generateReceiptImageAsset({
           customer: record,
@@ -481,12 +474,10 @@ function MidoOpticsApp() {
           })
           .catch(() => {});
         setOrderModalCustomerId(record.id);
-        showToast(
-          saleResultMsg || 'تم حفظ العميل وتنزيل صورة الفاتورة (PNG) على جهازك'
-        );
+        showToast('تم حفظ العميل وتنزيل صورة الفاتورة (PNG) على جهازك');
       }
     } else {
-      showToast(saleResultMsg || 'تم حفظ التعديلات بنجاح');
+      showToast('تم حفظ التعديلات بنجاح');
     }
   };
 
@@ -1135,6 +1126,8 @@ function MidoOpticsApp() {
           {routeState.page === 'customers' && (
             <CustomersPage
               customers={store.customers}
+              customerProfiles={store.customerProfiles}
+              families={store.families}
               saleLinksByCustomerId={saleLinksByCustomerId}
               onAddCustomer={handleOpenAdd}
               onEditCustomer={handleOpenEdit}
@@ -1153,6 +1146,16 @@ function MidoOpticsApp() {
                 setInvoiceRepairId(null);
                 setInvoiceCustomerId(c.id);
               }}
+              onOpenCustomerProfile={(profileId, tab = 'info') =>
+                setProfileModalState({ open: true, profileId, tab })
+              }
+              onOpenFamiliesHub={() =>
+                setProfileModalState({
+                  open: true,
+                  profileId: store.customerProfiles[0]?.id || null,
+                  tab: 'family',
+                })
+              }
               onImportCustomers={store.importCustomers}
               onLoadSampleData={store.loadSampleData}
               onToast={showToast}
@@ -1169,6 +1172,7 @@ function MidoOpticsApp() {
               onOpenInventory={() => navigate('inventory')}
               onCreateOrderForVariant={(variant) => {
                 setEditingCustomer(null);
+                setPreselectedProfile(null);
                 setPreselectedVariantForNewCustomer(variant);
                 setFormOpen(true);
               }}
@@ -1338,28 +1342,82 @@ function MidoOpticsApp() {
         <CustomerFormModal
           isOpen={formOpen}
           editingCustomer={editingCustomer}
+          customerProfiles={store.customerProfiles}
+          families={store.families}
+          allCustomers={store.customers}
+          preselectedProfile={preselectedProfile}
           lensInventory={lensBridge.inventory}
           priceItems={store.priceItems}
           inventoryVariants={inventoryStore.activeVariants}
-          inventoryModels={inventoryStore.activeModels}
+          branches={inventoryStore.activeBranches}
+          branchStock={inventoryStore.branchStock}
+          defaultBranchId={inventoryStore.effectiveBranchId}
           inventoryImages={inventoryStore.imageMap}
           existingSaleLink={
             editingCustomer ? saleLinksByCustomerId.get(editingCustomer.id) : undefined
           }
           initialInventoryVariant={preselectedVariantForNewCustomer}
-          onLookupBarcode={inventoryStore.lookupVariantByBarcode}
           onOpenPriceList={() => {
             setFormOpen(false);
             setEditingCustomer(null);
+            setPreselectedProfile(null);
             setPreselectedVariantForNewCustomer(null);
             navigate('prices');
+          }}
+          onOpenProfileModal={(profileId) => {
+            setFormOpen(false);
+            setEditingCustomer(null);
+            setPreselectedProfile(null);
+            setProfileModalState({ open: true, profileId, tab: 'family' });
           }}
           onClose={() => {
             setFormOpen(false);
             setEditingCustomer(null);
+            setPreselectedProfile(null);
             setPreselectedVariantForNewCustomer(null);
           }}
           onSave={handleSaveCustomer}
+          onToast={showToast}
+        />
+
+        <CustomerProfileModal
+          isOpen={profileModalState.open}
+          initialProfileId={profileModalState.profileId}
+          initialTab={profileModalState.tab}
+          profiles={store.customerProfiles}
+          families={store.families}
+          customers={store.customers}
+          onClose={() => setProfileModalState((prev) => ({ ...prev, open: false }))}
+          onSelectProfileId={(pid) =>
+            setProfileModalState((prev) => ({ ...prev, profileId: pid }))
+          }
+          onUpdateProfileDetails={store.updateCustomerProfileDetails}
+          onCreateFamilyGroup={store.createFamilyGroup}
+          onLinkExistingToFamily={store.linkExistingCustomerToFamily}
+          onAddNewFamilyMember={store.addNewFamilyMember}
+          onSetFamilyPrimary={store.setFamilyPrimaryCustomer}
+          onUpdateMemberRole={store.updateFamilyMemberRole}
+          onUnlinkMember={store.unlinkCustomerFromFamily}
+          onCreateInvoiceForProfile={(prof) => {
+            setProfileModalState((prev) => ({ ...prev, open: false }));
+            setEditingCustomer(null);
+            setPreselectedVariantForNewCustomer(null);
+            setPreselectedProfile(prof);
+            setFormOpen(true);
+          }}
+          onOpenInvoice={(c) => {
+            setProfileModalState((prev) => ({ ...prev, open: false }));
+            setInvoiceRepairId(null);
+            setInvoiceCustomerId(c.id);
+          }}
+          onOpenOrder={(c) => {
+            setProfileModalState((prev) => ({ ...prev, open: false }));
+            setOrderModalCustomerId(c.id);
+          }}
+          onEditCustomerInvoice={(c) => {
+            setProfileModalState((prev) => ({ ...prev, open: false }));
+            handleOpenEdit(c);
+          }}
           onToast={showToast}
         />
 
@@ -1378,6 +1436,7 @@ function MidoOpticsApp() {
           customer={orderModalCustomer}
           settings={store.settings}
           lensInventory={lensBridge.inventory}
+          families={store.families}
           saleLink={
             orderModalCustomer ? saleLinksByCustomerId.get(orderModalCustomer.id) : undefined
           }
@@ -1393,6 +1452,14 @@ function MidoOpticsApp() {
           onOpenInvoice={(c) => {
             setInvoiceRepairId(null);
             setInvoiceCustomerId(c.id);
+          }}
+          onOpenProfile={(c) => {
+            setOrderModalCustomerId(null);
+            setProfileModalState({
+              open: true,
+              profileId: resolveInvoiceProfileId(c),
+              tab: 'family',
+            });
           }}
           onToast={showToast}
         />

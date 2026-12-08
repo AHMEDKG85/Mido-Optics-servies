@@ -32,16 +32,22 @@ import {
   upsertStorefrontCatalogItem,
 } from '../lib/storefrontFirebase';
 import {
+  CustomerProfile,
   CustomerRecord,
   DEFAULT_BIRTHDAY_WA_TEMPLATE,
   DEFAULT_FEEDBACK_WA_TEMPLATE,
   DEFAULT_READY_WA_TEMPLATE,
   DEFAULT_WA_TEMPLATE,
+  FamilyGroup,
+  FamilyRelationship,
   FirestoreConnectionCheck,
+  InvoiceGlassesItem,
   LEGACY_DEFAULT_READY_WA_TEMPLATE,
   LEGACY_DEFAULT_WA_TEMPLATE,
   OrderFeedbackInput,
   OrderFeedbackRecord,
+  PendingCustomerProfileSyncOp,
+  PendingFamilySyncOp,
   PendingPriceSyncOp,
   PendingRepairSyncOp,
   PendingSyncOp,
@@ -77,7 +83,9 @@ import {
   mapWebOrderToCustomerInput,
   mapWebProductToStorefrontLens,
   mapWebProductToStorefrontProduct,
+  normalizeCustomerFamilyRole,
   normalizeCustomerRecord,
+  normalizeGlassesItems,
   normalizeOrderFeedbackRecord,
   normalizePriceCategory,
   normalizePriceItem,
@@ -96,6 +104,7 @@ import {
   sanitizeFramePhoto,
   sanitizeId,
   sanitizeIpd,
+  sanitizeOptionalEyeTuple,
   sanitizePickupDate,
   sanitizeProductColors,
   sanitizeToken,
@@ -103,11 +112,26 @@ import {
   STARTER_PRICE_ITEMS,
 } from '../utils/optics';
 import {
+  createFamilyGroupState,
+  deriveCustomerProfilesView,
+  generateCustomerProfileId,
+  linkCustomerToFamilyState,
+  normalizeCustomerProfile,
+  normalizeFamilyGroup,
+  normalizeFamilyRelationship,
+  sanitizeProfileDefaultRx,
+  setFamilyPrimaryCustomerState,
+  unlinkCustomerFromFamilyState,
+} from '../utils/family';
+import {
   buildTrackingSyncPayload,
+  DEFAULT_SUGGESTED_TRACKING_PORTAL_URL,
   deriveTrackingCode,
   generateTrackingPin,
   hashPinSha256Salted,
+  resolveEffectiveTrackingPortalUrl,
   sanitizeTrackingPin,
+  sanitizeTrackingPortalUrl,
 } from '../utils/trackingSync';
 import { useOnlineStatus } from './useOnlineStatus';
 
@@ -122,6 +146,10 @@ export interface TrackingSyncStatus {
 const STORAGE_CUSTOMERS_KEY = 'mido_customers_v2';
 const LEGACY_CUSTOMERS_KEY = 'mido_customers';
 const STORAGE_PENDING_KEY = 'mido_pending_ops_v1';
+const STORAGE_CUSTOMER_PROFILES_KEY = 'mido_customer_profiles_v1';
+const STORAGE_PENDING_CUSTOMER_PROFILES_KEY = 'mido_pending_customer_profile_ops_v1';
+const STORAGE_FAMILIES_KEY = 'mido_families_v1';
+const STORAGE_PENDING_FAMILIES_KEY = 'mido_pending_family_ops_v1';
 const STORAGE_PRICES_KEY = 'mido_prices_v1';
 const STORAGE_PENDING_PRICES_KEY = 'mido_pending_price_ops_v1';
 const STORAGE_REPAIRS_KEY = 'mido_repairs_v1';
@@ -213,6 +241,7 @@ const DEFAULT_SETTINGS: ShopSettings = {
   feedbackWaTemplate: DEFAULT_FEEDBACK_WA_TEMPLATE,
   birthdayWaTemplate: DEFAULT_BIRTHDAY_WA_TEMPLATE,
   publicBaseUrl: '',
+  trackingPortalUrl: DEFAULT_SUGGESTED_TRACKING_PORTAL_URL,
   websiteUrl: DEFAULT_STOREFRONT_WEBSITE_URL,
   autoTransferWebOrdersToWhatsApp: true,
 };
@@ -279,6 +308,7 @@ function readLocalSettings(): ShopSettings {
         parsed.birthdayWaTemplate || DEFAULT_BIRTHDAY_WA_TEMPLATE
       ).slice(0, 600),
       publicBaseUrl: String(parsed.publicBaseUrl || '').trim().slice(0, 200),
+      trackingPortalUrl: resolveEffectiveTrackingPortalUrl(parsed.trackingPortalUrl),
       websiteUrl: savedUrl || DEFAULT_STOREFRONT_WEBSITE_URL,
       autoTransferWebOrdersToWhatsApp:
         typeof parsed.autoTransferWebOrdersToWhatsApp === 'boolean'
@@ -489,6 +519,90 @@ function writePendingWebOrderOps(ops: PendingWebOrderSyncOp[]): void {
   }
 }
 
+function readLocalCustomerProfiles(): CustomerProfile[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_CUSTOMER_PROFILES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .map(normalizeCustomerProfile)
+      .filter((x): x is CustomerProfile => x !== null)
+      .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+  } catch {
+    return [];
+  }
+}
+
+function writeLocalCustomerProfiles(list: CustomerProfile[]): void {
+  try {
+    localStorage.setItem(STORAGE_CUSTOMER_PROFILES_KEY, JSON.stringify(list));
+  } catch {
+    // Ignore storage quota errors gracefully
+  }
+}
+
+function readPendingCustomerProfileOps(): PendingCustomerProfileSyncOp[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_PENDING_CUSTOMER_PROFILES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function writePendingCustomerProfileOps(ops: PendingCustomerProfileSyncOp[]): void {
+  try {
+    localStorage.setItem(STORAGE_PENDING_CUSTOMER_PROFILES_KEY, JSON.stringify(ops));
+  } catch {
+    // Ignore storage quota errors gracefully
+  }
+}
+
+function readLocalFamilies(): FamilyGroup[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_FAMILIES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .map(normalizeFamilyGroup)
+      .filter((x): x is FamilyGroup => x !== null)
+      .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+  } catch {
+    return [];
+  }
+}
+
+function writeLocalFamilies(list: FamilyGroup[]): void {
+  try {
+    localStorage.setItem(STORAGE_FAMILIES_KEY, JSON.stringify(list));
+  } catch {
+    // Ignore storage quota errors gracefully
+  }
+}
+
+function readPendingFamilyOps(): PendingFamilySyncOp[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_PENDING_FAMILIES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function writePendingFamilyOps(ops: PendingFamilySyncOp[]): void {
+  try {
+    localStorage.setItem(STORAGE_PENDING_FAMILIES_KEY, JSON.stringify(ops));
+  } catch {
+    // Ignore storage quota errors gracefully
+  }
+}
+
 export interface CustomerInput {
   id?: string;
   name: string;
@@ -502,13 +616,18 @@ export interface CustomerInput {
   photo: string;
   r: [string, string, string];
   l: [string, string, string];
+  readingR?: [string, string, string] | null;
+  readingL?: [string, string, string] | null;
+  glassesItems?: InvoiceGlassesItem[];
+  customerProfileId?: string;
+  familyId?: string;
+  familyRole?: FamilyRelationship | '';
   add?: string;
   ipd?: string;
   birthday?: string;
   usageType?: UsageType;
   trackingPin?: string;
   pickupDate: string;
-  confirmDelivered?: boolean;
 }
 
 export interface PriceItemInput {
@@ -566,6 +685,16 @@ export function useOpticsStore() {
   const [pendingWebOrderOps, setPendingWebOrderOps] = useState<PendingWebOrderSyncOp[]>(() =>
     readPendingWebOrderOps()
   );
+  const [persistedProfiles, setPersistedProfiles] = useState<CustomerProfile[]>(() =>
+    readLocalCustomerProfiles()
+  );
+  const [pendingProfileOps, setPendingProfileOps] = useState<PendingCustomerProfileSyncOp[]>(() =>
+    readPendingCustomerProfileOps()
+  );
+  const [families, setFamilies] = useState<FamilyGroup[]>(() => readLocalFamilies());
+  const [pendingFamilyOps, setPendingFamilyOps] = useState<PendingFamilySyncOp[]>(() =>
+    readPendingFamilyOps()
+  );
   const [orderFeedbacks, setOrderFeedbacks] = useState<OrderFeedbackRecord[]>(() =>
     readLocalOrderFeedbacks()
   );
@@ -601,6 +730,8 @@ export function useOpticsStore() {
   });
 
   const knownServerCustomerIds = useRef<Set<string>>(new Set());
+  const knownServerProfileIds = useRef<Set<string>>(new Set());
+  const knownServerFamilyIds = useRef<Set<string>>(new Set());
   const knownServerPriceIds = useRef<Set<string>>(new Set());
   const knownServerRepairIds = useRef<Set<string>>(new Set());
   const knownServerWebProductIds = useRef<Set<string>>(new Set());
@@ -698,6 +829,22 @@ export function useOpticsStore() {
   }, [orderFeedbacks]);
 
   useEffect(() => {
+    writeLocalCustomerProfiles(persistedProfiles);
+  }, [persistedProfiles]);
+
+  useEffect(() => {
+    writePendingCustomerProfileOps(pendingProfileOps);
+  }, [pendingProfileOps]);
+
+  useEffect(() => {
+    writeLocalFamilies(families);
+  }, [families]);
+
+  useEffect(() => {
+    writePendingFamilyOps(pendingFamilyOps);
+  }, [pendingFamilyOps]);
+
+  useEffect(() => {
     writeLocalSettings(settings);
   }, [settings]);
 
@@ -747,6 +894,16 @@ export function useOpticsStore() {
           : '';
       const safeR = sanitizeEyeTuple(record.r);
       const safeL = sanitizeEyeTuple(record.l);
+      const safeReadingR = sanitizeOptionalEyeTuple(record.readingR);
+      const safeReadingL = sanitizeOptionalEyeTuple(record.readingL);
+      const safeGlassesItems = normalizeGlassesItems(record.glassesItems);
+      const safeCustomerProfileId = record.customerProfileId
+        ? sanitizeId(record.customerProfileId, 'cp').slice(0, 64)
+        : '';
+      const safeFamilyId = record.familyId
+        ? sanitizeId(record.familyId, 'fam').slice(0, 64)
+        : '';
+      const safeFamilyRole = normalizeCustomerFamilyRole(record.familyRole);
       const safeAdd = sanitizeAddPower(record.add);
       const safeIpd = sanitizeIpd(record.ipd);
       const safeBirthday = sanitizeBirthday(record.birthday);
@@ -785,6 +942,12 @@ export function useOpticsStore() {
           photo: safePhoto,
           r: safeR,
           l: safeL,
+          readingR: safeReadingR,
+          readingL: safeReadingL,
+          glassesItems: safeGlassesItems,
+          customerProfileId: safeCustomerProfileId,
+          familyId: safeFamilyId,
+          familyRole: safeFamilyRole,
           add: safeAdd,
           ipd: safeIpd,
           birthday: safeBirthday,
@@ -812,6 +975,12 @@ export function useOpticsStore() {
           photo: safePhoto,
           r: safeR,
           l: safeL,
+          readingR: safeReadingR,
+          readingL: safeReadingL,
+          glassesItems: safeGlassesItems,
+          customerProfileId: safeCustomerProfileId,
+          familyId: safeFamilyId,
+          familyRole: safeFamilyRole,
           add: safeAdd,
           ipd: safeIpd,
           birthday: safeBirthday,
@@ -846,6 +1015,9 @@ export function useOpticsStore() {
           ph: safePhoto,
           r: safeR,
           l: safeL,
+          readingR: safeReadingR,
+          readingL: safeReadingL,
+          glassesItems: safeGlassesItems,
           add: safeAdd,
           ipd: safeIpd,
           usageType: safeUsageType,
@@ -869,6 +1041,9 @@ export function useOpticsStore() {
           ph: safePhoto,
           r: safeR,
           l: safeL,
+          readingR: safeReadingR,
+          readingL: safeReadingL,
+          glassesItems: safeGlassesItems,
           add: safeAdd,
           ipd: safeIpd,
           usageType: safeUsageType,
@@ -903,6 +1078,157 @@ export function useOpticsStore() {
       knownServerCustomerIds.current.delete(id);
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `customers/${id}`);
+    }
+  }, []);
+
+  const commitCustomerProfileUpsertToFirestore = useCallback(
+    async (profile: CustomerProfile, uid: string) => {
+      const id = sanitizeId(profile.id, 'cp').slice(0, 64);
+      const profileRef = doc(db, 'customerProfiles', id);
+
+      let existsOnServer = knownServerProfileIds.current.has(id);
+      if (!existsOnServer) {
+        try {
+          const snap = await getDoc(profileRef);
+          existsOnServer = snap.exists();
+          if (existsOnServer) {
+            knownServerProfileIds.current.add(id);
+          }
+        } catch {
+          existsOnServer = false;
+        }
+      }
+
+      const safeName = profile.name.trim().slice(0, 120) || 'عميل';
+      const safePhone = (profile.phone || '').trim().slice(0, 30);
+      const safeBirthday = sanitizeBirthday(profile.birthday);
+      const safeFamilyId = profile.familyId
+        ? sanitizeId(profile.familyId, 'fam').slice(0, 64)
+        : '';
+      const safeFamilyRole = normalizeFamilyRelationship(profile.familyRole);
+      const safeDefaultRx = sanitizeProfileDefaultRx(profile.defaultRx) ?? null;
+      const safeNotes = String(profile.notes ?? '').trim().slice(0, 400);
+      const safeCreatedAtMs = Math.max(0, Math.trunc(profile.createdAtMs || Date.now()));
+      const safeUpdatedAtMs = Math.max(0, Math.trunc(profile.updatedAtMs || Date.now()));
+
+      try {
+        if (existsOnServer) {
+          await updateDoc(profileRef, {
+            name: safeName,
+            phone: safePhone,
+            birthday: safeBirthday,
+            familyId: safeFamilyId,
+            familyRole: safeFamilyRole,
+            defaultRx: safeDefaultRx,
+            notes: safeNotes,
+            updatedAtMs: safeUpdatedAtMs,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          await setDoc(profileRef, {
+            id,
+            ownerId: uid,
+            name: safeName,
+            phone: safePhone,
+            birthday: safeBirthday,
+            familyId: safeFamilyId,
+            familyRole: safeFamilyRole,
+            defaultRx: safeDefaultRx,
+            notes: safeNotes,
+            createdAtMs: safeCreatedAtMs,
+            updatedAtMs: safeUpdatedAtMs,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        knownServerProfileIds.current.add(id);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, `customerProfiles/${id}`);
+      }
+    },
+    []
+  );
+
+  const commitCustomerProfileDeleteToFirestore = useCallback(async (profileId: string) => {
+    const id = sanitizeId(profileId, 'cp').slice(0, 64);
+    try {
+      await deleteDoc(doc(db, 'customerProfiles', id));
+      knownServerProfileIds.current.delete(id);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `customerProfiles/${id}`);
+    }
+  }, []);
+
+  const commitFamilyUpsertToFirestore = useCallback(
+    async (family: FamilyGroup, uid: string) => {
+      const id = sanitizeId(family.id, 'fam').slice(0, 64);
+      const familyRef = doc(db, 'families', id);
+
+      let existsOnServer = knownServerFamilyIds.current.has(id);
+      if (!existsOnServer) {
+        try {
+          const snap = await getDoc(familyRef);
+          existsOnServer = snap.exists();
+          if (existsOnServer) {
+            knownServerFamilyIds.current.add(id);
+          }
+        } catch {
+          existsOnServer = false;
+        }
+      }
+
+      const safeName = family.name.trim().slice(0, 120) || 'عائلة';
+      const safePrimaryId = family.primaryCustomerId
+        ? sanitizeId(family.primaryCustomerId, 'cp').slice(0, 64)
+        : '';
+      const safeMembers = (family.members || []).slice(0, 30).map((m) => ({
+        customerId: sanitizeId(m.customerId, 'cp').slice(0, 64),
+        role: normalizeFamilyRelationship(m.role) || 'son',
+        addedAtMs: Math.max(0, Math.trunc(m.addedAtMs || Date.now())),
+      }));
+      const safeNotes = String(family.notes ?? '').trim().slice(0, 400);
+      const safeCreatedAtMs = Math.max(0, Math.trunc(family.createdAtMs || Date.now()));
+      const safeUpdatedAtMs = Math.max(0, Math.trunc(family.updatedAtMs || Date.now()));
+
+      try {
+        if (existsOnServer) {
+          await updateDoc(familyRef, {
+            name: safeName,
+            primaryCustomerId: safePrimaryId,
+            members: safeMembers,
+            notes: safeNotes,
+            updatedAtMs: safeUpdatedAtMs,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          await setDoc(familyRef, {
+            id,
+            ownerId: uid,
+            name: safeName,
+            primaryCustomerId: safePrimaryId,
+            members: safeMembers,
+            notes: safeNotes,
+            createdAtMs: safeCreatedAtMs,
+            updatedAtMs: safeUpdatedAtMs,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        knownServerFamilyIds.current.add(id);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, `families/${id}`);
+      }
+    },
+    []
+  );
+
+  const commitFamilyDeleteToFirestore = useCallback(async (familyId: string) => {
+    const id = sanitizeId(familyId, 'fam').slice(0, 64);
+    try {
+      await deleteDoc(doc(db, 'families', id));
+      knownServerFamilyIds.current.delete(id);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `families/${id}`);
     }
   }, []);
 
@@ -1280,6 +1606,8 @@ export function useOpticsStore() {
     if (!user || !user.emailVerified || !isOnline || isFlushing.current) return;
     if (
       pendingOps.length === 0 &&
+      pendingProfileOps.length === 0 &&
+      pendingFamilyOps.length === 0 &&
       pendingPriceOps.length === 0 &&
       pendingRepairOps.length === 0 &&
       pendingWebProductOps.length === 0 &&
@@ -1303,6 +1631,36 @@ export function useOpticsStore() {
       }
       if (succeededIds.size > 0) {
         setPendingOps((prev) => prev.filter((op) => !succeededIds.has(op.id)));
+      }
+
+      const profileOpsToRun = [...pendingProfileOps];
+      const succeededProfileIds = new Set<string>();
+      for (const op of profileOpsToRun) {
+        if (op.type === 'upsert' && op.profile) {
+          await commitCustomerProfileUpsertToFirestore(op.profile, user.uid);
+          succeededProfileIds.add(op.id);
+        } else if (op.type === 'delete') {
+          await commitCustomerProfileDeleteToFirestore(op.profileId);
+          succeededProfileIds.add(op.id);
+        }
+      }
+      if (succeededProfileIds.size > 0) {
+        setPendingProfileOps((prev) => prev.filter((op) => !succeededProfileIds.has(op.id)));
+      }
+
+      const familyOpsToRun = [...pendingFamilyOps];
+      const succeededFamilyIds = new Set<string>();
+      for (const op of familyOpsToRun) {
+        if (op.type === 'upsert' && op.family) {
+          await commitFamilyUpsertToFirestore(op.family, user.uid);
+          succeededFamilyIds.add(op.id);
+        } else if (op.type === 'delete') {
+          await commitFamilyDeleteToFirestore(op.familyId);
+          succeededFamilyIds.add(op.id);
+        }
+      }
+      if (succeededFamilyIds.size > 0) {
+        setPendingFamilyOps((prev) => prev.filter((op) => !succeededFamilyIds.has(op.id)));
       }
 
       const priceOpsToRun = [...pendingPriceOps];
@@ -1387,6 +1745,8 @@ export function useOpticsStore() {
     user,
     isOnline,
     pendingOps,
+    pendingProfileOps,
+    pendingFamilyOps,
     pendingPriceOps,
     pendingRepairOps,
     pendingWebProductOps,
@@ -1394,6 +1754,10 @@ export function useOpticsStore() {
     settings.shopName,
     commitUpsertToFirestore,
     commitDeleteToFirestore,
+    commitCustomerProfileUpsertToFirestore,
+    commitCustomerProfileDeleteToFirestore,
+    commitFamilyUpsertToFirestore,
+    commitFamilyDeleteToFirestore,
     commitPriceUpsertToFirestore,
     commitPriceDeleteToFirestore,
     commitRepairUpsertToFirestore,
@@ -1402,6 +1766,8 @@ export function useOpticsStore() {
     commitWebProductDeleteToFirestore,
     commitWebOrderUpsertToFirestore,
     commitWebOrderDeleteToFirestore,
+    appendSyncErrorLog,
+    markSyncSuccess,
   ]);
 
   useEffect(() => {
@@ -1412,6 +1778,8 @@ export function useOpticsStore() {
   useEffect(() => {
     if (!authReady || !user || !user.emailVerified) {
       knownServerCustomerIds.current.clear();
+      knownServerProfileIds.current.clear();
+      knownServerFamilyIds.current.clear();
       knownServerPriceIds.current.clear();
       knownServerRepairIds.current.clear();
       knownServerWebProductIds.current.clear();
@@ -1532,6 +1900,7 @@ export function useOpticsStore() {
               d.birthdayWaTemplate || DEFAULT_BIRTHDAY_WA_TEMPLATE
             ).slice(0, 600),
             publicBaseUrl: String(d.publicBaseUrl || '').trim().slice(0, 200),
+            trackingPortalUrl: resolveEffectiveTrackingPortalUrl(d.trackingPortalUrl),
             websiteUrl: savedUrl || DEFAULT_STOREFRONT_WEBSITE_URL,
             autoTransferWebOrdersToWhatsApp:
               typeof d.autoTransferWebOrdersToWhatsApp === 'boolean'
@@ -1942,6 +2311,180 @@ export function useOpticsStore() {
       }
     );
 
+    const profilesQuery = query(
+      collection(db, 'customerProfiles'),
+      where('ownerId', '==', user.uid)
+    );
+    let isFirstProfileSnapshot = true;
+
+    const unsubProfiles = onSnapshot(
+      profilesQuery,
+      { includeMetadataChanges: true },
+      (snapshot) => {
+        setSyncError(null);
+        const serverProfiles: CustomerProfile[] = [];
+        const nextKnownProfiles = new Set<string>();
+
+        for (const docSnap of snapshot.docs) {
+          const normalized = normalizeCustomerProfile(docSnap.data());
+          if (normalized) {
+            serverProfiles.push(normalized);
+            nextKnownProfiles.add(normalized.id);
+          }
+        }
+
+        knownServerProfileIds.current = nextKnownProfiles;
+
+        if (isFirstProfileSnapshot && serverProfiles.length === 0) {
+          const localOnlyProfiles = readLocalCustomerProfiles();
+          if (localOnlyProfiles.length > 0) {
+            isFirstProfileSnapshot = false;
+            setPendingProfileOps((prev) => {
+              const existingIds = new Set(prev.map((p) => p.profileId));
+              const additions: PendingCustomerProfileSyncOp[] = localOnlyProfiles
+                .filter((p) => !existingIds.has(p.id))
+                .map((p) => ({
+                  id: `migrate_cp_${p.id}_${Date.now()}`,
+                  type: 'upsert',
+                  profileId: p.id,
+                  profile: { ...p, ownerId: user.uid },
+                  queuedAt: Date.now(),
+                }));
+              return additions.length ? [...prev, ...additions] : prev;
+            });
+            return;
+          }
+        }
+        isFirstProfileSnapshot = false;
+
+        const currentPendingProfiles = readPendingCustomerProfileOps();
+        const pendingDeletes = new Set(
+          currentPendingProfiles.filter((op) => op.type === 'delete').map((op) => op.profileId)
+        );
+        const pendingUpserts = new Map<string, CustomerProfile>();
+        for (const op of currentPendingProfiles) {
+          if (op.type === 'upsert' && op.profile) {
+            pendingUpserts.set(op.profileId, op.profile);
+          }
+        }
+
+        const mergedProfiles = new Map<string, CustomerProfile>();
+        for (const item of serverProfiles) {
+          if (!pendingDeletes.has(item.id)) {
+            mergedProfiles.set(item.id, item);
+          }
+        }
+        for (const [id, item] of pendingUpserts.entries()) {
+          mergedProfiles.set(id, item);
+        }
+
+        setPersistedProfiles(
+          Array.from(mergedProfiles.values()).sort((a, b) => b.updatedAtMs - a.updatedAtMs)
+        );
+      },
+      (err) => {
+        setSyncError(err.message);
+        appendSyncErrorLog({
+          source: 'listener',
+          operationType: OperationType.LIST,
+          path: 'customerProfiles',
+          error: err,
+        });
+        try {
+          handleFirestoreError(err, OperationType.LIST, 'customerProfiles');
+        } catch {
+          // Keep offline-first operation
+        }
+      }
+    );
+
+    const familiesQuery = query(
+      collection(db, 'families'),
+      where('ownerId', '==', user.uid)
+    );
+    let isFirstFamilySnapshot = true;
+
+    const unsubFamilies = onSnapshot(
+      familiesQuery,
+      { includeMetadataChanges: true },
+      (snapshot) => {
+        setSyncError(null);
+        const serverFamilies: FamilyGroup[] = [];
+        const nextKnownFamilies = new Set<string>();
+
+        for (const docSnap of snapshot.docs) {
+          const normalized = normalizeFamilyGroup(docSnap.data());
+          if (normalized) {
+            serverFamilies.push(normalized);
+            nextKnownFamilies.add(normalized.id);
+          }
+        }
+
+        knownServerFamilyIds.current = nextKnownFamilies;
+
+        if (isFirstFamilySnapshot && serverFamilies.length === 0) {
+          const localOnlyFamilies = readLocalFamilies();
+          if (localOnlyFamilies.length > 0) {
+            isFirstFamilySnapshot = false;
+            setPendingFamilyOps((prev) => {
+              const existingIds = new Set(prev.map((p) => p.familyId));
+              const additions: PendingFamilySyncOp[] = localOnlyFamilies
+                .filter((f) => !existingIds.has(f.id))
+                .map((f) => ({
+                  id: `migrate_fam_${f.id}_${Date.now()}`,
+                  type: 'upsert',
+                  familyId: f.id,
+                  family: { ...f, ownerId: user.uid },
+                  queuedAt: Date.now(),
+                }));
+              return additions.length ? [...prev, ...additions] : prev;
+            });
+            return;
+          }
+        }
+        isFirstFamilySnapshot = false;
+
+        const currentPendingFamilies = readPendingFamilyOps();
+        const pendingDeletes = new Set(
+          currentPendingFamilies.filter((op) => op.type === 'delete').map((op) => op.familyId)
+        );
+        const pendingUpserts = new Map<string, FamilyGroup>();
+        for (const op of currentPendingFamilies) {
+          if (op.type === 'upsert' && op.family) {
+            pendingUpserts.set(op.familyId, op.family);
+          }
+        }
+
+        const mergedFamilies = new Map<string, FamilyGroup>();
+        for (const item of serverFamilies) {
+          if (!pendingDeletes.has(item.id)) {
+            mergedFamilies.set(item.id, item);
+          }
+        }
+        for (const [id, item] of pendingUpserts.entries()) {
+          mergedFamilies.set(id, item);
+        }
+
+        setFamilies(
+          Array.from(mergedFamilies.values()).sort((a, b) => b.updatedAtMs - a.updatedAtMs)
+        );
+      },
+      (err) => {
+        setSyncError(err.message);
+        appendSyncErrorLog({
+          source: 'listener',
+          operationType: OperationType.LIST,
+          path: 'families',
+          error: err,
+        });
+        try {
+          handleFirestoreError(err, OperationType.LIST, 'families');
+        } catch {
+          // Keep offline-first operation
+        }
+      }
+    );
+
     return () => {
       unsubCustomers();
       unsubSettings();
@@ -1950,8 +2493,15 @@ export function useOpticsStore() {
       unsubWebProducts();
       unsubWebOrders();
       unsubFeedbacks();
+      unsubProfiles();
+      unsubFamilies();
     };
   }, [authReady, user, appendSyncErrorLog, markSyncSuccess]);
+
+  const customerProfiles = useMemo(
+    () => deriveCustomerProfilesView(persistedProfiles, customers),
+    [persistedProfiles, customers]
+  );
 
   const queueOrSyncUpsert = useCallback(
     (record: CustomerRecord) => {
@@ -1983,14 +2533,72 @@ export function useOpticsStore() {
     [user, isOnline, settings.shopName, commitUpsertToFirestore]
   );
 
+  const queueOrSyncProfileUpsert = useCallback(
+    (profile: CustomerProfile) => {
+      const cleanProfile: CustomerProfile = { ...profile, isVirtual: false };
+      if (user && user.emailVerified) {
+        void commitCustomerProfileUpsertToFirestore(cleanProfile, user.uid).catch((err) => {
+          if (isOnline) {
+            setSyncError(err instanceof Error ? err.message : 'تعذر مزامنة ملف العميل');
+          }
+        });
+        return;
+      }
+
+      setPendingProfileOps((prev) => [
+        ...prev.filter((op) => op.profileId !== cleanProfile.id),
+        {
+          id: `op_cp_${cleanProfile.id}_${Date.now()}`,
+          type: 'upsert',
+          profileId: cleanProfile.id,
+          profile: cleanProfile,
+          queuedAt: Date.now(),
+        },
+      ]);
+    },
+    [user, isOnline, commitCustomerProfileUpsertToFirestore]
+  );
+
+  const queueOrSyncFamilyUpsert = useCallback(
+    (family: FamilyGroup) => {
+      if (user && user.emailVerified) {
+        void commitFamilyUpsertToFirestore(family, user.uid).catch((err) => {
+          if (isOnline) {
+            setSyncError(err instanceof Error ? err.message : 'تعذر مزامنة مجموعة العائلة');
+          }
+        });
+        return;
+      }
+
+      setPendingFamilyOps((prev) => [
+        ...prev.filter((op) => op.familyId !== family.id),
+        {
+          id: `op_fam_${family.id}_${Date.now()}`,
+          type: 'upsert',
+          familyId: family.id,
+          family,
+          queuedAt: Date.now(),
+        },
+      ]);
+    },
+    [user, isOnline, commitFamilyUpsertToFirestore]
+  );
+
   const syncCustomersToTrackingPortal = useCallback(
     async (
-      records: CustomerRecord[]
+      records: CustomerRecord[],
+      portalUrlOverride?: string
     ): Promise<{ ok: boolean; syncedCount: number; remoteOk: boolean; message: string }> => {
       const validRecords = records.filter((rec) => sanitizeTrackingPin(rec.trackingPin).length >= 4);
       if (validRecords.length === 0) {
-        return { ok: true, syncedCount: 0, remoteOk: true, message: 'لا توجد طلبات تحتوي على رمز PIN للمزامنة' };
+        return { ok: true, syncedCount: 0, remoteOk: false, message: 'لا توجد طلبات تحتوي على رمز PIN للمزامنة' };
       }
+
+      const rawPortal =
+        portalUrlOverride !== undefined
+          ? portalUrlOverride
+          : settings.trackingPortalUrl || '';
+      const cleanPortalUrl = sanitizeTrackingPortalUrl(rawPortal);
 
       try {
         const payloads = await Promise.all(
@@ -2023,45 +2631,67 @@ export function useOpticsStore() {
           body: JSON.stringify({
             action: 'upsert',
             orders: payloads,
+            trackingPortalUrl: cleanPortalUrl,
           }),
         });
 
         const data = (await res.json().catch(() => ({}))) as {
           ok?: boolean;
           syncedCount?: number;
-          syncedCodes?: string[];
+          remote?: { attempted?: boolean; ok?: boolean; error?: string };
           error?: string;
         };
 
         if (!res.ok || !data.ok) {
-          const msg = data.error || 'تعذر مزامنة بيانات الطلبات مع Firebase RTDB';
+          const msg = data.error || 'تعذر مزامنة طلبات التتبع';
           setTrackingSyncStatus({ state: 'error', message: msg });
           return { ok: false, syncedCount: 0, remoteOk: false, message: msg };
         }
 
-        const syncedCount = data.syncedCount ?? data.syncedCodes?.length ?? payloads.length;
-        const msg = `تمت مزامنة ${syncedCount} طلب مع قاعدة بيانات Firebase RTDB بنجاح`;
+        const syncedCount = data.syncedCount ?? payloads.length;
+        const remoteAttempted = Boolean(cleanPortalUrl);
+        const remoteOk = Boolean(data.remote?.ok);
+        const remoteErr = data.remote?.error;
+
+        if (remoteAttempted && !remoteOk) {
+          const msg = remoteErr
+            ? `تم الحفظ محلياً (${syncedCount})، وتعذر الوصول لموقع Vercel (${remoteErr})`
+            : `تم الحفظ محلياً (${syncedCount})، لم يكتمل الاتصال بموقع التتبع الخارجي بعد`;
+          setTrackingSyncStatus({
+            state: 'partial',
+            message: msg,
+            syncedCount,
+            lastSyncedAt: Date.now(),
+            remoteOk: false,
+          });
+          return { ok: true, syncedCount, remoteOk: false, message: msg };
+        }
+
+        const msg = remoteOk
+          ? `تمت مزامنة ${syncedCount} طلب مع موقع التتبع المستقل بنجاح`
+          : `تم تحديث ${syncedCount} طلب في صفحة التتبع`;
         setTrackingSyncStatus({
           state: 'ok',
           message: msg,
           syncedCount,
           lastSyncedAt: Date.now(),
-          remoteOk: true,
+          remoteOk,
         });
-        return { ok: true, syncedCount, remoteOk: true, message: msg };
+        return { ok: true, syncedCount, remoteOk, message: msg };
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'تعذر الاتصال بخادم المزامنة';
         setTrackingSyncStatus({ state: 'error', message: msg });
         return { ok: false, syncedCount: 0, remoteOk: false, message: msg };
       }
     },
-    [settings.shopName]
+    [settings.shopName, settings.trackingPortalUrl]
   );
 
   const deleteCustomerFromTrackingPortal = useCallback(
     async (customer: CustomerRecord | undefined) => {
       if (!customer) return;
       const trackingCode = deriveTrackingCode(customer);
+      const cleanPortalUrl = sanitizeTrackingPortalUrl(settings.trackingPortalUrl || '');
       try {
         const headers: Record<string, string> = { 'Content-Type': 'application/json' };
         if (auth.currentUser) {
@@ -2078,21 +2708,22 @@ export function useOpticsStore() {
           body: JSON.stringify({
             action: 'delete',
             trackingCode,
+            trackingPortalUrl: cleanPortalUrl,
           }),
         });
       } catch {
         // ignore network errors during background cleanup
       }
     },
-    []
+    [settings.trackingPortalUrl]
   );
 
   const syncAllTrackingOrders = useCallback(
-    async () => {
+    async (portalUrlOverride?: string) => {
       setTrackingSyncStatus((prev) => ({
         ...prev,
         state: 'syncing',
-        message: 'جاري تجهيز ومزامنة جميع الطلبات مع Firebase RTDB...',
+        message: 'جاري تجهيز ومزامنة جميع الطلبات مع موقع التتبع...',
       }));
 
       const backfilledRecords: CustomerRecord[] = [];
@@ -2114,7 +2745,7 @@ export function useOpticsStore() {
         setCustomers(nextCustomers);
       }
 
-      return syncCustomersToTrackingPortal(backfilledRecords);
+      return syncCustomersToTrackingPortal(backfilledRecords, portalUrlOverride);
     },
     [customers, queueOrSyncUpsert, syncCustomersToTrackingPortal]
   );
@@ -2124,16 +2755,110 @@ export function useOpticsStore() {
       const existing = input.id ? customers.find((c) => c.id === input.id) : undefined;
       const isNew = !existing;
       const nowIso = new Date().toISOString();
+      const nowMs = Date.now();
       const preservedOrNewPin =
         sanitizeTrackingPin(input.trackingPin) ||
         sanitizeTrackingPin(existing?.trackingPin) ||
         generateTrackingPin();
 
-      const baseRecord: CustomerRecord = existing
+      const safeReadingR = sanitizeOptionalEyeTuple(input.readingR);
+      const safeReadingL = sanitizeOptionalEyeTuple(input.readingL);
+      const safeGlassesItems = normalizeGlassesItems(input.glassesItems);
+      const cleanName = input.name.trim().slice(0, 120);
+      const cleanPhone = input.phone.trim().slice(0, 30);
+      const cleanBirthday = sanitizeBirthday(input.birthday);
+      const cleanUsage = normalizeUsageType(input.usageType);
+      const safeR = sanitizeEyeTuple(input.r);
+      const safeL = sanitizeEyeTuple(input.l);
+      const safeAdd = sanitizeAddPower(input.add);
+      const safeIpd = sanitizeIpd(input.ipd);
+
+      // Resolve or create isolated individual profile WITHOUT ever merging distinct customers
+      const incomingProfileId = String(input.customerProfileId ?? existing?.customerProfileId ?? '').trim();
+      const matchedViewProfile = incomingProfileId
+        ? customerProfiles.find((p) => p.id === incomingProfileId)
+        : undefined;
+
+      let resolvedProfileId = '';
+      let resolvedFamilyId = String(input.familyId ?? existing?.familyId ?? '').trim();
+      let resolvedFamilyRole: FamilyRelationship | '' = normalizeCustomerFamilyRole(
+        input.familyRole ?? existing?.familyRole
+      );
+
+      if (matchedViewProfile && !matchedViewProfile.isVirtual) {
+        resolvedProfileId = matchedViewProfile.id;
+        resolvedFamilyId = resolvedFamilyId || matchedViewProfile.familyId || '';
+        resolvedFamilyRole =
+          resolvedFamilyRole || normalizeCustomerFamilyRole(matchedViewProfile.familyRole);
+        const updatedProfile: CustomerProfile = {
+          ...matchedViewProfile,
+          name: cleanName || matchedViewProfile.name,
+          phone: cleanPhone || matchedViewProfile.phone,
+          birthday: cleanBirthday || matchedViewProfile.birthday,
+          familyId: resolvedFamilyId,
+          familyRole: resolvedFamilyRole,
+          defaultRx:
+            sanitizeProfileDefaultRx({
+              usageType: cleanUsage,
+              r: safeR,
+              l: safeL,
+              readingR: safeReadingR,
+              readingL: safeReadingL,
+              add: safeAdd,
+              ipd: safeIpd,
+            }) || matchedViewProfile.defaultRx || null,
+          updatedAtMs: nowMs,
+          isVirtual: false,
+        };
+        setPersistedProfiles((prev) =>
+          prev.some((p) => p.id === updatedProfile.id)
+            ? prev.map((p) => (p.id === updatedProfile.id ? updatedProfile : p))
+            : [updatedProfile, ...prev]
+        );
+        queueOrSyncProfileUpsert(updatedProfile);
+      } else {
+        const newProfileId =
+          incomingProfileId && !incomingProfileId.startsWith('legacy_')
+            ? sanitizeId(incomingProfileId, 'cp').slice(0, 64)
+            : generateCustomerProfileId();
+        resolvedProfileId = newProfileId;
+        resolvedFamilyId = resolvedFamilyId || matchedViewProfile?.familyId || '';
+        resolvedFamilyRole =
+          resolvedFamilyRole || normalizeCustomerFamilyRole(matchedViewProfile?.familyRole);
+        const createdProfile: CustomerProfile = {
+          id: newProfileId,
+          ownerId: user?.uid,
+          name: cleanName || matchedViewProfile?.name || 'عميل',
+          phone: cleanPhone || matchedViewProfile?.phone || '',
+          birthday: cleanBirthday || matchedViewProfile?.birthday || '',
+          familyId: resolvedFamilyId,
+          familyRole: resolvedFamilyRole,
+          defaultRx: sanitizeProfileDefaultRx({
+            usageType: cleanUsage,
+            r: safeR,
+            l: safeL,
+            readingR: safeReadingR,
+            readingL: safeReadingL,
+            add: safeAdd,
+            ipd: safeIpd,
+          }),
+          createdAtMs: matchedViewProfile?.createdAtMs || nowMs,
+          updatedAtMs: nowMs,
+          isVirtual: false,
+        };
+        setPersistedProfiles((prev) =>
+          prev.some((p) => p.id === createdProfile.id)
+            ? prev.map((p) => (p.id === createdProfile.id ? createdProfile : p))
+            : [createdProfile, ...prev]
+        );
+        queueOrSyncProfileUpsert(createdProfile);
+      }
+
+      const record: CustomerRecord = existing
         ? {
             ...existing,
-            name: input.name.trim().slice(0, 120),
-            phone: input.phone.trim().slice(0, 30),
+            name: cleanName,
+            phone: cleanPhone,
             frame: input.frame.trim().slice(0, 120),
             lens: input.lens.trim().slice(0, 120),
             framePrice: clampNumber(input.framePrice),
@@ -2141,12 +2866,18 @@ export function useOpticsStore() {
             total: clampNumber(input.total),
             paid: clampNumber(input.paid),
             photo: input.photo || '',
-            r: sanitizeEyeTuple(input.r),
-            l: sanitizeEyeTuple(input.l),
-            add: sanitizeAddPower(input.add),
-            ipd: sanitizeIpd(input.ipd),
-            birthday: sanitizeBirthday(input.birthday),
-            usageType: normalizeUsageType(input.usageType),
+            r: safeR,
+            l: safeL,
+            readingR: safeReadingR,
+            readingL: safeReadingL,
+            glassesItems: safeGlassesItems,
+            customerProfileId: resolvedProfileId,
+            familyId: resolvedFamilyId,
+            familyRole: resolvedFamilyRole,
+            add: safeAdd,
+            ipd: safeIpd,
+            birthday: cleanBirthday,
+            usageType: cleanUsage,
             trackingPin: preservedOrNewPin,
             pickupDate: sanitizePickupDate(input.pickupDate),
           }
@@ -2154,8 +2885,8 @@ export function useOpticsStore() {
             id: generateCustomerId(),
             ownerId: user?.uid,
             date: nowIso,
-            name: input.name.trim().slice(0, 120),
-            phone: input.phone.trim().slice(0, 30),
+            name: cleanName,
+            phone: cleanPhone,
             frame: input.frame.trim().slice(0, 120),
             lens: input.lens.trim().slice(0, 120),
             framePrice: clampNumber(input.framePrice),
@@ -2163,39 +2894,317 @@ export function useOpticsStore() {
             total: clampNumber(input.total),
             paid: clampNumber(input.paid),
             photo: input.photo || '',
-            r: sanitizeEyeTuple(input.r),
-            l: sanitizeEyeTuple(input.l),
-            add: sanitizeAddPower(input.add),
-            ipd: sanitizeIpd(input.ipd),
-            birthday: sanitizeBirthday(input.birthday),
-            usageType: normalizeUsageType(input.usageType),
+            r: safeR,
+            l: safeL,
+            readingR: safeReadingR,
+            readingL: safeReadingL,
+            glassesItems: safeGlassesItems,
+            customerProfileId: resolvedProfileId,
+            familyId: resolvedFamilyId,
+            familyRole: resolvedFamilyRole,
+            add: safeAdd,
+            ipd: safeIpd,
+            birthday: cleanBirthday,
+            usageType: cleanUsage,
             status: 0,
-            hist: [Date.now()],
+            hist: [nowMs],
             tok: generateUniqueTrackingToken(customers),
             trackingPin: preservedOrNewPin,
             pickupDate: sanitizePickupDate(input.pickupDate),
             delivered: false,
           };
 
-      const record: CustomerRecord = input.confirmDelivered
-        ? {
-            ...applyCustomerDeliverySettlement(baseRecord, Date.now()),
-            trackingPin: preservedOrNewPin,
-          }
-        : baseRecord;
-
       setCustomers((prev) => {
+        const mapped = prev.map((c) => {
+          if (matchedViewProfile?.isVirtual && existing?.id !== c.id) {
+            const legacySame =
+              !c.customerProfileId &&
+              c.name.trim().toLowerCase() === matchedViewProfile.name.trim().toLowerCase() &&
+              Boolean(matchedViewProfile.phone.trim()) &&
+              c.phone.replace(/\D/g, '') === matchedViewProfile.phone.replace(/\D/g, '');
+            if (legacySame) {
+              const patched = { ...c, customerProfileId: resolvedProfileId };
+              queueOrSyncUpsert(patched);
+              return patched;
+            }
+          }
+          return c.id === record.id ? record : c;
+        });
         if (existing) {
-          return prev.map((item) => (item.id === record.id ? record : item));
+          return mapped;
         }
-        return [record, ...prev];
+        return [record, ...mapped];
       });
 
       queueOrSyncUpsert(record);
       void syncCustomersToTrackingPortal([record]);
       return { record, isNew };
     },
-    [customers, user, queueOrSyncUpsert, syncCustomersToTrackingPortal]
+    [
+      customers,
+      customerProfiles,
+      user,
+      queueOrSyncUpsert,
+      queueOrSyncProfileUpsert,
+      syncCustomersToTrackingPortal,
+    ]
+  );
+
+  const createNewCustomerProfile = useCallback(
+    (input: {
+      name: string;
+      phone?: string;
+      birthday?: string;
+      notes?: string;
+      familyId?: string;
+      familyRole?: FamilyRelationship | '';
+    }): CustomerProfile => {
+      const nowMs = Date.now();
+      const profile: CustomerProfile = {
+        id: generateCustomerProfileId(),
+        ownerId: user?.uid,
+        name: input.name.trim().slice(0, 120) || 'عميل جديد',
+        phone: String(input.phone ?? '').trim().slice(0, 30),
+        birthday: sanitizeBirthday(input.birthday),
+        familyId: input.familyId ? sanitizeId(input.familyId, 'fam').slice(0, 64) : '',
+        familyRole: normalizeFamilyRelationship(input.familyRole),
+        defaultRx: null,
+        notes: String(input.notes ?? '').trim().slice(0, 400),
+        createdAtMs: nowMs,
+        updatedAtMs: nowMs,
+        isVirtual: false,
+      };
+      setPersistedProfiles((prev) => [profile, ...prev]);
+      queueOrSyncProfileUpsert(profile);
+      return profile;
+    },
+    [user, queueOrSyncProfileUpsert]
+  );
+
+  const updateCustomerProfileDetails = useCallback(
+    (
+      profileId: string,
+      patch: Partial<Pick<CustomerProfile, 'name' | 'phone' | 'birthday' | 'notes'>>
+    ): CustomerProfile | null => {
+      const target = customerProfiles.find((p) => p.id === profileId);
+      if (!target) return null;
+      const nowMs = Date.now();
+      const nextId = target.isVirtual ? generateCustomerProfileId() : target.id;
+      const updated: CustomerProfile = {
+        ...target,
+        id: nextId,
+        ownerId: target.ownerId || user?.uid,
+        name: patch.name !== undefined ? patch.name.trim().slice(0, 120) || target.name : target.name,
+        phone: patch.phone !== undefined ? patch.phone.trim().slice(0, 30) : target.phone,
+        birthday: patch.birthday !== undefined ? sanitizeBirthday(patch.birthday) : target.birthday,
+        notes: patch.notes !== undefined ? patch.notes.trim().slice(0, 400) : target.notes,
+        updatedAtMs: nowMs,
+        isVirtual: false,
+      };
+      setPersistedProfiles((prev) =>
+        prev.some((p) => p.id === updated.id)
+          ? prev.map((p) => (p.id === updated.id ? updated : p))
+          : [updated, ...prev]
+      );
+      queueOrSyncProfileUpsert(updated);
+      return updated;
+    },
+    [customerProfiles, user, queueOrSyncProfileUpsert]
+  );
+
+  const createFamilyGroup = useCallback(
+    (params: {
+      familyName: string;
+      primaryProfile: CustomerProfile;
+      primaryRole: FamilyRelationship;
+      additionalMembers?: Array<{ profile: CustomerProfile; role: FamilyRelationship }>;
+      notes?: string;
+    }): FamilyGroup => {
+      const result = createFamilyGroupState({
+        families,
+        profiles: customerProfiles,
+        customers,
+        familyName: params.familyName,
+        primaryProfile: params.primaryProfile,
+        primaryRole: params.primaryRole,
+        additionalMembers: params.additionalMembers,
+        notes: params.notes,
+        ownerId: user?.uid,
+      });
+
+      setFamilies(result.nextFamilies);
+      setPersistedProfiles(result.nextProfiles.filter((p) => !p.isVirtual || result.touchedProfiles.some((tp) => tp.id === p.id)));
+      setCustomers(result.nextCustomers);
+
+      queueOrSyncFamilyUpsert(result.touchedFamily);
+      for (const prof of result.touchedProfiles) {
+        queueOrSyncProfileUpsert(prof);
+      }
+      for (const cust of result.touchedCustomers) {
+        queueOrSyncUpsert(cust);
+      }
+      return result.touchedFamily;
+    },
+    [
+      families,
+      customerProfiles,
+      customers,
+      user,
+      queueOrSyncFamilyUpsert,
+      queueOrSyncProfileUpsert,
+      queueOrSyncUpsert,
+    ]
+  );
+
+  const linkExistingCustomerToFamily = useCallback(
+    (params: {
+      familyId: string;
+      profile: CustomerProfile;
+      role: FamilyRelationship;
+      makePrimary?: boolean;
+    }): FamilyGroup => {
+      const result = linkCustomerToFamilyState({
+        families,
+        profiles: customerProfiles,
+        customers,
+        familyId: params.familyId,
+        profile: params.profile,
+        role: params.role,
+        makePrimary: params.makePrimary,
+        ownerId: user?.uid,
+      });
+
+      setFamilies(result.nextFamilies);
+      setPersistedProfiles(result.nextProfiles.filter((p) => !p.isVirtual || result.touchedProfiles.some((tp) => tp.id === p.id)));
+      setCustomers(result.nextCustomers);
+
+      queueOrSyncFamilyUpsert(result.touchedFamily);
+      for (const prof of result.touchedProfiles) {
+        queueOrSyncProfileUpsert(prof);
+      }
+      for (const cust of result.touchedCustomers) {
+        queueOrSyncUpsert(cust);
+      }
+      return result.touchedFamily;
+    },
+    [
+      families,
+      customerProfiles,
+      customers,
+      user,
+      queueOrSyncFamilyUpsert,
+      queueOrSyncProfileUpsert,
+      queueOrSyncUpsert,
+    ]
+  );
+
+  const addNewFamilyMember = useCallback(
+    (params: {
+      familyId: string;
+      name: string;
+      phone?: string;
+      birthday?: string;
+      role: FamilyRelationship;
+      notes?: string;
+      makePrimary?: boolean;
+    }): { profile: CustomerProfile; family: FamilyGroup } => {
+      const newProfile = createNewCustomerProfile({
+        name: params.name,
+        phone: params.phone,
+        birthday: params.birthday,
+        notes: params.notes,
+        familyId: params.familyId,
+        familyRole: params.role,
+      });
+      const result = linkCustomerToFamilyState({
+        families,
+        profiles: [newProfile, ...customerProfiles],
+        customers,
+        familyId: params.familyId,
+        profile: newProfile,
+        role: params.role,
+        makePrimary: params.makePrimary,
+        ownerId: user?.uid,
+      });
+
+      setFamilies(result.nextFamilies);
+      setPersistedProfiles(result.nextProfiles.filter((p) => !p.isVirtual || result.touchedProfiles.some((tp) => tp.id === p.id)));
+      setCustomers(result.nextCustomers);
+
+      queueOrSyncFamilyUpsert(result.touchedFamily);
+      for (const prof of result.touchedProfiles) {
+        queueOrSyncProfileUpsert(prof);
+      }
+      return {
+        profile: result.touchedProfiles[0] || newProfile,
+        family: result.touchedFamily,
+      };
+    },
+    [
+      createNewCustomerProfile,
+      families,
+      customerProfiles,
+      customers,
+      user,
+      queueOrSyncFamilyUpsert,
+      queueOrSyncProfileUpsert,
+    ]
+  );
+
+  const setFamilyPrimaryCustomer = useCallback(
+    (familyId: string, primaryCustomerId: string) => {
+      const result = setFamilyPrimaryCustomerState({
+        families,
+        profiles: customerProfiles,
+        customers,
+        familyId,
+        primaryCustomerId,
+      });
+      setFamilies(result.nextFamilies);
+      queueOrSyncFamilyUpsert(result.touchedFamily);
+    },
+    [families, customerProfiles, customers, queueOrSyncFamilyUpsert]
+  );
+
+  const updateFamilyMemberRole = useCallback(
+    (familyId: string, profileId: string, role: FamilyRelationship) => {
+      const target = customerProfiles.find((p) => p.id === profileId);
+      if (!target) return;
+      linkExistingCustomerToFamily({ familyId, profile: target, role });
+    },
+    [customerProfiles, linkExistingCustomerToFamily]
+  );
+
+  const unlinkCustomerFromFamily = useCallback(
+    (familyId: string, profileId: string) => {
+      const result = unlinkCustomerFromFamilyState({
+        families,
+        profiles: customerProfiles,
+        customers,
+        familyId,
+        profileId,
+      });
+      setFamilies(result.nextFamilies);
+      setPersistedProfiles((prev) =>
+        prev.map((p) => result.touchedProfiles.find((tp) => tp.id === p.id) || p)
+      );
+      setCustomers(result.nextCustomers);
+      queueOrSyncFamilyUpsert(result.touchedFamily);
+      for (const prof of result.touchedProfiles) {
+        queueOrSyncProfileUpsert(prof);
+      }
+      for (const cust of result.touchedCustomers) {
+        queueOrSyncUpsert(cust);
+      }
+    },
+    [
+      families,
+      customerProfiles,
+      customers,
+      queueOrSyncFamilyUpsert,
+      queueOrSyncProfileUpsert,
+      queueOrSyncUpsert,
+    ]
   );
 
   const updateOrderStage = useCallback(
@@ -2335,6 +3344,11 @@ export function useOpticsStore() {
             DEFAULT_BIRTHDAY_WA_TEMPLATE
         ).slice(0, 600),
         publicBaseUrl: String(patch.publicBaseUrl ?? settings.publicBaseUrl).trim().slice(0, 200),
+        trackingPortalUrl: resolveEffectiveTrackingPortalUrl(
+          patch.trackingPortalUrl !== undefined
+            ? patch.trackingPortalUrl
+            : settings.trackingPortalUrl
+        ),
         websiteUrl: sanitizeWebsiteUrl(patch.websiteUrl ?? settings.websiteUrl),
         autoTransferWebOrdersToWhatsApp:
           typeof patch.autoTransferWebOrdersToWhatsApp === 'boolean'
@@ -2356,6 +3370,7 @@ export function useOpticsStore() {
             feedbackWaTemplate: next.feedbackWaTemplate || DEFAULT_FEEDBACK_WA_TEMPLATE,
             birthdayWaTemplate: next.birthdayWaTemplate || DEFAULT_BIRTHDAY_WA_TEMPLATE,
             publicBaseUrl: next.publicBaseUrl,
+            trackingPortalUrl: next.trackingPortalUrl || '',
             websiteUrl: next.websiteUrl || '',
             autoTransferWebOrdersToWhatsApp: Boolean(next.autoTransferWebOrdersToWhatsApp),
             updatedAt: serverTimestamp(),
@@ -3333,13 +4348,6 @@ export function useOpticsStore() {
   useEffect(() => {
     if (isOnline) {
       void checkCloudConnection();
-    } else {
-      setConnectionCheck({
-        status: 'offline',
-        checkedAt: Date.now(),
-        latencyMs: 0,
-        message: 'الجهاز غير متصل بالإنترنت حالياً — يعمل التطبيق في الوضع المحلي.',
-      });
     }
   }, [isOnline, checkCloudConnection]);
 
@@ -3358,6 +4366,12 @@ export function useOpticsStore() {
       switch (collectionName) {
         case 'customers':
           setPendingOps((prev) => prev.filter((op) => op.id !== opId));
+          break;
+        case 'customerProfiles':
+          setPendingProfileOps((prev) => prev.filter((op) => op.id !== opId));
+          break;
+        case 'families':
+          setPendingFamilyOps((prev) => prev.filter((op) => op.id !== opId));
           break;
         case 'prices':
           setPendingPriceOps((prev) => prev.filter((op) => op.id !== opId));
@@ -3379,6 +4393,8 @@ export function useOpticsStore() {
   const pendingSyncBreakdown = useMemo(() => {
     const counts: Record<SyncCollectionKey, number> = {
       customers: pendingOps.length,
+      customerProfiles: pendingProfileOps.length,
+      families: pendingFamilyOps.length,
       prices: pendingPriceOps.length,
       repairs: pendingRepairOps.length,
       webProducts: pendingWebProductOps.length,
@@ -3391,6 +4407,22 @@ export function useOpticsStore() {
         type: op.type,
         docId: op.customerId,
         label: op.record?.name || op.customerId,
+        queuedAt: op.queuedAt,
+      })),
+      ...pendingProfileOps.map((op) => ({
+        id: op.id,
+        collection: 'customerProfiles' as const,
+        type: op.type,
+        docId: op.profileId,
+        label: op.profile?.name || op.profileId,
+        queuedAt: op.queuedAt,
+      })),
+      ...pendingFamilyOps.map((op) => ({
+        id: op.id,
+        collection: 'families' as const,
+        type: op.type,
+        docId: op.familyId,
+        label: op.family?.name || op.familyId,
         queuedAt: op.queuedAt,
       })),
       ...pendingPriceOps.map((op) => ({
@@ -3430,6 +4462,8 @@ export function useOpticsStore() {
     return {
       total:
         counts.customers +
+        counts.customerProfiles +
+        counts.families +
         counts.prices +
         counts.repairs +
         counts.webProducts +
@@ -3439,6 +4473,8 @@ export function useOpticsStore() {
     };
   }, [
     pendingOps,
+    pendingProfileOps,
+    pendingFamilyOps,
     pendingPriceOps,
     pendingRepairOps,
     pendingWebProductOps,
@@ -3601,6 +4637,8 @@ export function useOpticsStore() {
     pendingSyncBreakdown,
     syncErrorLogs,
     customers,
+    customerProfiles,
+    families,
     priceItems,
     repairs,
     webProducts,
@@ -3611,6 +4649,14 @@ export function useOpticsStore() {
     trackingSyncStatus,
     settings,
     saveCustomer,
+    createNewCustomerProfile,
+    updateCustomerProfileDetails,
+    createFamilyGroup,
+    linkExistingCustomerToFamily,
+    addNewFamilyMember,
+    setFamilyPrimaryCustomer,
+    updateFamilyMemberRole,
+    unlinkCustomerFromFamily,
     updateOrderStage,
     markCustomerDelivered,
     restoreCustomerOrder,

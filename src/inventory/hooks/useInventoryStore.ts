@@ -11,11 +11,15 @@ import {
 } from 'firebase/firestore';
 import { auth, db } from '../../lib/firebase';
 import {
+  ALL_BRANCHES_ID,
   CreateModelWithVariantsInput,
   DEFAULT_INVENTORY_CATEGORIES,
   DEFAULT_INV_SETTINGS,
+  DEFAULT_MAIN_BRANCH_ID,
   InvBackupPayload,
   InvBackupRecord,
+  InvBranch,
+  InvBranchStock,
   InvCategory,
   InvCountItem,
   InvCountSession,
@@ -37,9 +41,17 @@ import {
 import { getInvDict } from '../i18n';
 import { allocateUniqueBarcodes, sanitizeBarcodeValue } from '../lib/barcode';
 import { buildInventoryBackupPayload } from '../lib/backup';
-import { applyCountScan, summarizeCountItems } from '../lib/counting';
+import {
+  buildDefaultBranch,
+  getBranchDisplayName,
+  getVariantBranchBreakdown,
+  projectVariantsForBranch,
+  resolveEffectiveBranch,
+  resolveVariantBranchQty,
+} from '../lib/branches';
+import { applyCountScan } from '../lib/counting';
 import { ExcelImportValidatedRow } from '../lib/excel';
-import { generateInvId, invCol, invCountItemsCol, invDoc } from '../lib/inventoryDb';
+import { generateInvId, invCol, invCountItemsCol, invDoc, makeBarcodeDocId, makeBranchStockId } from '../lib/inventoryDb';
 import {
   addVariantToModelTx,
   adjustVariantStockTx,
@@ -49,14 +61,16 @@ import {
   cancelCountSessionInFirestore,
   createCountSessionInFirestore,
   createModelWithVariantsTx,
+  ensureDefaultBranchInFirestore,
   ensureDefaultCategoriesInFirestore,
-  lookupActiveVariantByBarcodeInFirestore,
   moveModelsCategoryInFirestore,
+  permanentlyDeleteBranchInFirestore,
   permanentlyDeleteCategoryInFirestore,
   permanentlyDeleteModelInFirestore,
   permanentlyDeleteVariantInFirestore,
   recordPurchaseTx,
   saveBackupMetadataInFirestore,
+  saveBranchInFirestore,
   saveCategoryInFirestore,
   saveCountItemInFirestore,
   saveInvSettingsInFirestore,
@@ -68,10 +82,6 @@ import {
   upsertSaleLinkInFirestore,
 } from '../lib/inventoryOps';
 import {
-  findActiveVariantByBarcodeOrSku,
-  resolveVariantImageUrl,
-} from '../lib/barcodeSaleLookup';
-import {
   computeSaleDeduction,
   computeSaleRestore,
   loadSaleOutbox,
@@ -80,9 +90,12 @@ import {
 import { buildModelSearchText, normalizeSearchText, normalizeSku, toFirestoreSafeId } from '../lib/search';
 
 const LOCAL_STATE_KEY = 'mido_inv_local_state_v1';
+const ACTIVE_BRANCH_KEY = 'mido_inv_active_branch_v1';
 const BROADCAST_CHANNEL_NAME = 'mido_inventory_sync_v1';
 
 interface LocalInventoryState {
+  branches: InvBranch[];
+  branchStock: InvBranchStock[];
   categories: InvCategory[];
   models: InvModel[];
   variants: InvVariant[];
@@ -108,6 +121,8 @@ function buildInitialDefaultCategories(ownerId = 'local'): InvCategory[] {
 
 function createInitialLocalState(): LocalInventoryState {
   return {
+    branches: [buildDefaultBranch('local')],
+    branchStock: [],
     categories: buildInitialDefaultCategories('local'),
     models: [],
     variants: [],
@@ -127,6 +142,15 @@ function createInitialLocalState(): LocalInventoryState {
   };
 }
 
+function readStoredActiveBranchId(): string {
+  if (typeof window === 'undefined') return DEFAULT_MAIN_BRANCH_ID;
+  try {
+    return localStorage.getItem(ACTIVE_BRANCH_KEY) || DEFAULT_MAIN_BRANCH_ID;
+  } catch {
+    return DEFAULT_MAIN_BRANCH_ID;
+  }
+}
+
 function readLocalState(): LocalInventoryState {
   if (typeof window === 'undefined') return createInitialLocalState();
   try {
@@ -137,22 +161,17 @@ function readLocalState(): LocalInventoryState {
       return init;
     }
     const parsed = JSON.parse(raw) as Partial<LocalInventoryState>;
-    const legacyDefaultArFix: Record<string, { from: string; to: string }> = {
-      cat_fashion_estate: { from: 'فاشون إستيت', to: 'فاشون استيت' },
-      cat_mens_sunglasses: { from: 'نظارات شمس رجالي', to: 'شمس رجالي' },
-      cat_womens_sunglasses: { from: 'نظارات شمس حريمي', to: 'شمس حريمي' },
-    };
+    const branches =
+      Array.isArray(parsed.branches) && parsed.branches.length > 0
+        ? parsed.branches
+        : [buildDefaultBranch('local')];
     const categories =
       Array.isArray(parsed.categories) && parsed.categories.length > 0
-        ? parsed.categories.map((cat) => {
-            const fix = legacyDefaultArFix[cat.id];
-            if (fix && cat.nameAr === fix.from) {
-              return { ...cat, nameAr: fix.to };
-            }
-            return cat;
-          })
+        ? parsed.categories
         : buildInitialDefaultCategories('local');
     return {
+      branches,
+      branchStock: Array.isArray(parsed.branchStock) ? parsed.branchStock : [],
       categories,
       models: Array.isArray(parsed.models) ? parsed.models : [],
       variants: Array.isArray(parsed.variants) ? parsed.variants : [],
@@ -184,6 +203,8 @@ export function useInventoryStore(source: InvSource) {
   localStateRef.current = localState;
 
   // Cloud state
+  const [cloudBranches, setCloudBranches] = useState<InvBranch[]>([]);
+  const [cloudBranchStock, setCloudBranchStock] = useState<InvBranchStock[]>([]);
   const [cloudCategories, setCloudCategories] = useState<InvCategory[]>([]);
   const [cloudModels, setCloudModels] = useState<InvModel[]>([]);
   const [cloudVariants, setCloudVariants] = useState<InvVariant[]>([]);
@@ -196,6 +217,7 @@ export function useInventoryStore(source: InvSource) {
   const [cloudSettings, setCloudSettings] = useState<InvSettings | null>(null);
   const [cloudBackups, setCloudBackups] = useState<InvBackupRecord[]>([]);
 
+  const [activeBranchIdState, setActiveBranchIdState] = useState<string>(() => readStoredActiveBranchId());
   const [activeCountSessionId, setActiveCountSessionId] = useState<string | null>(null);
   const [outboxJobs, setOutboxJobs] = useState<InvSaleOutboxJob[]>(() => loadSaleOutbox());
   const [lastSyncedAtMs, setLastSyncedAtMs] = useState<number>(() => Date.now());
@@ -204,6 +226,7 @@ export function useInventoryStore(source: InvSource) {
 
   const channelRef = useRef<BroadcastChannel | null>(null);
   const seededDefaultCategoriesForUidRef = useRef<string | null>(null);
+  const seededDefaultBranchForUidRef = useRef<string | null>(null);
   const dailyBackupCheckedRef = useRef<string | null>(null);
 
   const isCloudActive = Boolean(user && user.emailVerified);
@@ -216,6 +239,7 @@ export function useInventoryStore(source: InvSource) {
       if (!u || !u.emailVerified) {
         setCloudLoaded(false);
         seededDefaultCategoriesForUidRef.current = null;
+        seededDefaultBranchForUidRef.current = null;
       }
     });
     return () => unsub();
@@ -233,7 +257,7 @@ export function useInventoryStore(source: InvSource) {
     };
   }, []);
 
-  // Cross-tab & same-origin BroadcastChannel + storage sync for local preview mode
+  // Cross-tab & same-origin BroadcastChannel + storage sync
   useEffect(() => {
     if (typeof BroadcastChannel !== 'undefined') {
       const ch = new BroadcastChannel(BROADCAST_CHANNEL_NAME);
@@ -244,6 +268,8 @@ export function useInventoryStore(source: InvSource) {
           setLastSyncedAtMs(Date.now());
         } else if (evt.data?.type === 'INV_OUTBOX_UPDATED') {
           setOutboxJobs(loadSaleOutbox());
+        } else if (evt.data?.type === 'INV_BRANCH_UPDATED' && typeof evt.data.branchId === 'string') {
+          setActiveBranchIdState(evt.data.branchId);
         }
       };
     }
@@ -252,6 +278,8 @@ export function useInventoryStore(source: InvSource) {
       if (e.key === LOCAL_STATE_KEY) {
         setLocalState(readLocalState());
         setLastSyncedAtMs(Date.now());
+      } else if (e.key === ACTIVE_BRANCH_KEY && e.newValue) {
+        setActiveBranchIdState(e.newValue);
       }
     };
     window.addEventListener('storage', onStorage);
@@ -298,6 +326,37 @@ export function useInventoryStore(source: InvSource) {
 
     unsubs.push(
       onSnapshot(
+        query(invCol('branches'), where('ownerId', '==', uid)),
+        (snap) => {
+          const list = snap.docs
+            .map((d) => d.data() as InvBranch)
+            .sort((a, b) => a.sortOrder - b.sortOrder);
+          setCloudBranches(list);
+          markSynced();
+          if (seededDefaultBranchForUidRef.current !== uid) {
+            seededDefaultBranchForUidRef.current = uid;
+            void ensureDefaultBranchInFirestore(uid, list).catch((err) => {
+              setSyncError(`inv_branches seed: ${err instanceof Error ? err.message : String(err)}`);
+            });
+          }
+        },
+        handleErr('inv_branches')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(invCol('branchStock'), where('ownerId', '==', uid)),
+        (snap) => {
+          setCloudBranchStock(snap.docs.map((d) => d.data() as InvBranchStock));
+          markSynced();
+        },
+        handleErr('inv_branchStock')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
         query(invCol('categories'), where('ownerId', '==', uid)),
         (snap) => {
           const list = snap.docs
@@ -307,7 +366,9 @@ export function useInventoryStore(source: InvSource) {
           markSynced();
           if (seededDefaultCategoriesForUidRef.current !== uid) {
             seededDefaultCategoriesForUidRef.current = uid;
-            void ensureDefaultCategoriesInFirestore(uid, list).catch(() => {});
+            void ensureDefaultCategoriesInFirestore(uid, list).catch((err) => {
+              setSyncError(`inv_categories seed: ${err instanceof Error ? err.message : String(err)}`);
+            });
           }
         },
         handleErr('inv_categories')
@@ -429,6 +490,13 @@ export function useInventoryStore(source: InvSource) {
     return () => unsub();
   }, [isCloudActive, user, activeCountSessionId]);
 
+  const branches = isCloudActive
+    ? cloudBranches.length > 0
+      ? cloudBranches
+      : [buildDefaultBranch(ownerId)]
+    : localState.branches;
+  const branchStock = isCloudActive ? cloudBranchStock : localState.branchStock;
+
   const categories = isCloudActive
     ? cloudCategories.length > 0
       ? cloudCategories
@@ -453,6 +521,35 @@ export function useInventoryStore(source: InvSource) {
     [variants]
   );
 
+  const activeBranches = useMemo(
+    () => branches.filter((b) => b.status === 'active').sort((a, b) => a.sortOrder - b.sortOrder),
+    [branches]
+  );
+
+  const activeBranchId = useMemo(() => {
+    if (activeBranchIdState === ALL_BRANCHES_ID) return ALL_BRANCHES_ID;
+    const exists = activeBranches.some((b) => b.id === activeBranchIdState);
+    if (exists) return activeBranchIdState;
+    return activeBranches[0]?.id || DEFAULT_MAIN_BRANCH_ID;
+  }, [activeBranchIdState, activeBranches]);
+
+  const { branch: effectiveBranch, isConsolidatedAll } = useMemo(
+    () => resolveEffectiveBranch(branches, activeBranchId, settings.language),
+    [activeBranchId, branches, settings.language]
+  );
+  const effectiveBranchId = effectiveBranch.id;
+
+  const setActiveBranchId = useCallback((nextBranchId: string) => {
+    const clean = nextBranchId || DEFAULT_MAIN_BRANCH_ID;
+    try {
+      localStorage.setItem(ACTIVE_BRANCH_KEY, clean);
+      channelRef.current?.postMessage({ type: 'INV_BRANCH_UPDATED', branchId: clean });
+    } catch {
+      // ignore storage quota errors
+    }
+    setActiveBranchIdState(clean);
+  }, []);
+
   const activeCategories = useMemo(
     () => categories.filter((c) => c.status === 'active').sort((a, b) => a.sortOrder - b.sortOrder),
     [categories]
@@ -460,12 +557,45 @@ export function useInventoryStore(source: InvSource) {
   const activeModels = useMemo(() => models.filter((m) => m.status === 'active'), [models]);
   const activeVariants = useMemo(() => variants.filter((v) => v.status === 'active'), [variants]);
 
+  const branchVariants = useMemo(
+    () =>
+      projectVariantsForBranch({
+        variants,
+        branchId: activeBranchId,
+        branchStock,
+      }),
+    [activeBranchId, branchStock, variants]
+  );
+  const activeBranchVariants = useMemo(
+    () => branchVariants.filter((v) => v.status === 'active'),
+    [branchVariants]
+  );
+
   const lowStockAlerts = useMemo(
     () =>
-      activeVariants
+      activeBranchVariants
         .filter((v) => v.qty <= v.lowStockThreshold)
         .sort((a, b) => a.qty - b.qty),
-    [activeVariants]
+    [activeBranchVariants]
+  );
+
+  const getVariantBranchQty = useCallback(
+    (variantId: string, branchId: string = effectiveBranchId): number => {
+      const target = variants.find((v) => v.id === variantId);
+      if (!target) return 0;
+      return resolveVariantBranchQty({ variant: target, branchId, branchStock });
+    },
+    [branchStock, effectiveBranchId, variants]
+  );
+
+  const getVariantBranchesSummary = useCallback(
+    (variant: InvVariant) =>
+      getVariantBranchBreakdown({
+        variant,
+        branches,
+        branchStock,
+      }),
+    [branchStock, branches]
   );
 
   const assertOnlineForCloudMutation = useCallback(() => {
@@ -474,6 +604,176 @@ export function useInventoryStore(source: InvSource) {
       throw new Error(dict.offlineMutationBlocked);
     }
   }, [isCloudActive, isOnline, settings.language]);
+
+  // --- Branches ---
+  const addBranch = useCallback(
+    async (params: {
+      code: string;
+      name: string;
+      nameAr?: string;
+      address?: string;
+      phone?: string;
+    }): Promise<InvBranch> => {
+      assertOnlineForCloudMutation();
+      const cleanName = params.name.trim().slice(0, 60);
+      const cleanAr = (params.nameAr || params.name).trim().slice(0, 60);
+      const cleanCode = params.code
+        .trim()
+        .toUpperCase()
+        .replace(/[^A-Z0-9_-]/g, '')
+        .slice(0, 16);
+      if (!cleanName || !cleanCode) {
+        throw new Error('اسم الفرع وكود الفرع مطلوبان');
+      }
+      const dup = branches.find(
+        (b) =>
+          b.status === 'active' &&
+          (b.code.toUpperCase() === cleanCode ||
+            normalizeSearchText(b.name) === normalizeSearchText(cleanName) ||
+            normalizeSearchText(b.nameAr) === normalizeSearchText(cleanAr))
+      );
+      if (dup) throw new Error('يوجد فرع نشط بنفس الاسم أو الكود بالفعل');
+
+      const slug = toFirestoreSafeId(cleanCode) || generateInvId('br');
+      const newBranch: InvBranch = {
+        id: `br_${slug}_${Date.now().toString(36).slice(-4)}`.slice(0, 64),
+        ownerId,
+        code: cleanCode,
+        name: cleanName,
+        nameAr: cleanAr,
+        address: (params.address || '').trim().slice(0, 160),
+        phone: (params.phone || '').trim().slice(0, 32),
+        isDefault: false,
+        sortOrder: branches.reduce((m, b) => Math.max(m, b.sortOrder), 0) + 1,
+        status: 'active',
+      };
+
+      if (isCloudActive) {
+        await saveBranchInFirestore(newBranch);
+      } else {
+        commitLocalState((prev) => ({
+          ...prev,
+          branches: [...prev.branches, newBranch],
+        }));
+      }
+      return newBranch;
+    },
+    [assertOnlineForCloudMutation, branches, commitLocalState, isCloudActive, ownerId]
+  );
+
+  const updateBranch = useCallback(
+    async (
+      branchId: string,
+      patch: { code?: string; name: string; nameAr?: string; address?: string; phone?: string }
+    ): Promise<void> => {
+      assertOnlineForCloudMutation();
+      const target = branches.find((b) => b.id === branchId);
+      if (!target) throw new Error('الفرع غير موجود');
+      const cleanName = patch.name.trim().slice(0, 60);
+      const cleanAr = (patch.nameAr || patch.name).trim().slice(0, 60);
+      const cleanCode = (patch.code || target.code)
+        .trim()
+        .toUpperCase()
+        .replace(/[^A-Z0-9_-]/g, '')
+        .slice(0, 16);
+      if (!cleanName || !cleanCode) throw new Error('اسم الفرع وكود الفرع مطلوبان');
+
+      const updated: InvBranch = {
+        ...target,
+        code: cleanCode,
+        name: cleanName,
+        nameAr: cleanAr,
+        address: (patch.address ?? target.address ?? '').trim().slice(0, 160),
+        phone: (patch.phone ?? target.phone ?? '').trim().slice(0, 32),
+      };
+      if (isCloudActive) {
+        await saveBranchInFirestore(updated);
+      } else {
+        commitLocalState((prev) => ({
+          ...prev,
+          branches: prev.branches.map((b) => (b.id === branchId ? updated : b)),
+        }));
+      }
+    },
+    [assertOnlineForCloudMutation, branches, commitLocalState, isCloudActive]
+  );
+
+  const softDeleteBranch = useCallback(
+    async (branchId: string): Promise<void> => {
+      assertOnlineForCloudMutation();
+      const target = branches.find((b) => b.id === branchId);
+      if (!target) throw new Error('الفرع غير موجود');
+      if (target.isDefault || branchId === DEFAULT_MAIN_BRANCH_ID) {
+        throw new Error('لا يمكن حذف الفرع الرئيسي الافتراضي');
+      }
+      const stockUnits = branchStock
+        .filter((s) => s.branchId === branchId)
+        .reduce((sum, s) => sum + Math.max(0, Math.trunc(s.qty)), 0);
+      if (stockUnits > 0) {
+        throw new Error(`لا يمكن حذف الفرع لوجود ${stockUnits} قطعة مخزون به — حوّل الكميات أولاً`);
+      }
+
+      const updated: InvBranch = { ...target, status: 'trashed', deletedAtMs: Date.now() };
+      if (isCloudActive) {
+        await saveBranchInFirestore(updated);
+      } else {
+        commitLocalState((prev) => ({
+          ...prev,
+          branches: prev.branches.map((b) => (b.id === branchId ? updated : b)),
+        }));
+      }
+      if (activeBranchIdState === branchId) {
+        setActiveBranchId(DEFAULT_MAIN_BRANCH_ID);
+      }
+    },
+    [activeBranchIdState, assertOnlineForCloudMutation, branchStock, branches, commitLocalState, isCloudActive, setActiveBranchId]
+  );
+
+  const restoreBranch = useCallback(
+    async (branchId: string): Promise<void> => {
+      assertOnlineForCloudMutation();
+      const target = branches.find((b) => b.id === branchId);
+      if (!target) return;
+      const updated: InvBranch = { ...target, status: 'active', deletedAtMs: undefined };
+      if (isCloudActive) {
+        await saveBranchInFirestore(updated);
+      } else {
+        commitLocalState((prev) => ({
+          ...prev,
+          branches: prev.branches.map((b) => (b.id === branchId ? updated : b)),
+        }));
+      }
+    },
+    [assertOnlineForCloudMutation, branches, commitLocalState, isCloudActive]
+  );
+
+  const permanentDeleteBranch = useCallback(
+    async (branchId: string): Promise<void> => {
+      assertOnlineForCloudMutation();
+      const target = branches.find((b) => b.id === branchId);
+      if (!target) return;
+      if (target.isDefault || branchId === DEFAULT_MAIN_BRANCH_ID) {
+        throw new Error('لا يمكن حذف الفرع الرئيسي نهائياً');
+      }
+      const stockRows = branchStock.filter((s) => s.branchId === branchId);
+      if (stockRows.some((s) => s.qty > 0)) {
+        throw new Error('لا يمكن حذف فرع يحتوي على كميات مخزون غير صفرية');
+      }
+      if (isCloudActive) {
+        await permanentlyDeleteBranchInFirestore(
+          branchId,
+          stockRows.map((s) => s.id)
+        );
+      } else {
+        commitLocalState((prev) => ({
+          ...prev,
+          branches: prev.branches.filter((b) => b.id !== branchId),
+          branchStock: prev.branchStock.filter((s) => s.branchId !== branchId),
+        }));
+      }
+    },
+    [assertOnlineForCloudMutation, branchStock, branches, commitLocalState, isCloudActive]
+  );
 
   // --- Categories ---
   const addCategory = useCallback(
@@ -659,10 +959,19 @@ export function useInventoryStore(source: InvSource) {
     async (input: CreateModelWithVariantsInput) => {
       assertOnlineForCloudMutation();
       const category = categories.find((c) => c.id === input.categoryId);
+      const targetBranchId = input.branchId || effectiveBranchId;
+      const targetBranchObj = branches.find((b) => b.id === targetBranchId) || effectiveBranch;
+      const targetBranchName =
+        input.branchName || getBranchDisplayName(targetBranchObj, settings.language);
+
       if (isCloudActive) {
         return createModelWithVariantsTx({
           ownerId,
-          input,
+          input: {
+            ...input,
+            branchId: targetBranchId,
+            branchName: targetBranchName,
+          },
           category,
           source,
           existingBarcodes: existingBarcodesSet,
@@ -732,6 +1041,7 @@ export function useInventoryStore(source: InvSource) {
       };
 
       const newVariants: InvVariant[] = [];
+      const newBranchStock: InvBranchStock[] = [];
       const newMovements: InvMovement[] = [];
 
       input.variants.forEach((vIn, idx) => {
@@ -741,6 +1051,7 @@ export function useInventoryStore(source: InvSource) {
           newImages.push({ id: vImgId, ownerId, dataUrl: vIn.imageDataUrl, kind: 'variant' });
         }
         const qty = Math.max(0, Math.trunc(Number(vIn.qty) || 0));
+        const threshold = Math.max(0, Math.trunc(Number(vIn.lowStockThreshold) || 0));
         const movId = generateInvId('mov');
         const vObj: InvVariant = {
           id: varId,
@@ -750,7 +1061,7 @@ export function useInventoryStore(source: InvSource) {
           qty,
           price: Math.max(0, Number(vIn.price) || 0),
           barcode: codes[idx],
-          lowStockThreshold: Math.max(0, Math.trunc(Number(vIn.lowStockThreshold) || 0)),
+          lowStockThreshold: threshold,
           ...(vImgId ? { imageId: vImgId } : {}),
           status: 'active',
           lastMovementId: qty > 0 ? movId : '',
@@ -761,6 +1072,29 @@ export function useInventoryStore(source: InvSource) {
           size: newModel.size,
         };
         newVariants.push(vObj);
+
+        newBranchStock.push({
+          id: makeBranchStockId(targetBranchId, varId),
+          ownerId,
+          branchId: targetBranchId,
+          variantId: varId,
+          modelId,
+          qty,
+          lowStockThreshold: threshold,
+          lastMovementId: qty > 0 ? movId : '',
+        });
+        if (targetBranchId !== DEFAULT_MAIN_BRANCH_ID) {
+          newBranchStock.push({
+            id: makeBranchStockId(DEFAULT_MAIN_BRANCH_ID, varId),
+            ownerId,
+            branchId: DEFAULT_MAIN_BRANCH_ID,
+            variantId: varId,
+            modelId,
+            qty: 0,
+            lowStockThreshold: threshold,
+            lastMovementId: '',
+          });
+        }
 
         if (qty > 0) {
           newMovements.push({
@@ -780,6 +1114,8 @@ export function useInventoryStore(source: InvSource) {
             source,
             refType: 'manual',
             refId: modelId,
+            branchId: targetBranchId,
+            branchName: targetBranchName,
             createdAtMs: nowMs + idx,
           });
         }
@@ -789,6 +1125,7 @@ export function useInventoryStore(source: InvSource) {
         ...prev,
         models: [newModel, ...prev.models],
         variants: [...newVariants, ...prev.variants],
+        branchStock: [...newBranchStock, ...prev.branchStock],
         images: [...newImages, ...prev.images],
         movements: [...newMovements, ...prev.movements],
         barcodeCounter: nextCounter,
@@ -798,13 +1135,15 @@ export function useInventoryStore(source: InvSource) {
     },
     [
       assertOnlineForCloudMutation,
+      branches,
       categories,
       commitLocalState,
+      effectiveBranch,
+      effectiveBranchId,
       existingBarcodesSet,
       isCloudActive,
-      localState.barcodeCounter,
-      localState.models,
       ownerId,
+      settings.language,
       source,
     ]
   );
@@ -903,10 +1242,17 @@ export function useInventoryStore(source: InvSource) {
       barcode?: string;
       lowStockThreshold: number;
       imageDataUrl?: string;
+      branchId?: string;
+      branchName?: string;
     }) => {
       assertOnlineForCloudMutation();
       const model = models.find((m) => m.id === params.modelId);
       if (!model) throw new Error('الموديل غير موجود');
+
+      const targetBranchId = params.branchId || effectiveBranchId;
+      const targetBranchObj = branches.find((b) => b.id === targetBranchId) || effectiveBranch;
+      const targetBranchName =
+        params.branchName || getBranchDisplayName(targetBranchObj, settings.language);
 
       if (isCloudActive) {
         return addVariantToModelTx({
@@ -918,6 +1264,8 @@ export function useInventoryStore(source: InvSource) {
           barcode: params.barcode,
           lowStockThreshold: params.lowStockThreshold,
           imageDataUrl: params.imageDataUrl,
+          branchId: targetBranchId,
+          branchName: targetBranchName,
           source,
           existingBarcodes: existingBarcodesSet,
         });
@@ -930,13 +1278,14 @@ export function useInventoryStore(source: InvSource) {
       const { codes, nextCounter } = allocateUniqueBarcodes({
         count: 1,
         existingBarcodes: existingBarcodesSet,
-        startCounter: localState.barcodeCounter,
+        startCounter: localStateRef.current.barcodeCounter,
         requestedCodes: [params.barcode],
       });
 
       const varId = generateInvId('var');
       const imgId = params.imageDataUrl ? generateInvId('img') : '';
       const qty = Math.max(0, Math.trunc(Number(params.qty) || 0));
+      const threshold = Math.max(0, Math.trunc(Number(params.lowStockThreshold) || 0));
       const movId = generateInvId('mov');
 
       const variant: InvVariant = {
@@ -947,7 +1296,7 @@ export function useInventoryStore(source: InvSource) {
         qty,
         price: Math.max(0, Number(params.price) || 0),
         barcode: codes[0],
-        lowStockThreshold: Math.max(0, Math.trunc(Number(params.lowStockThreshold) || 0)),
+        lowStockThreshold: threshold,
         ...(imgId ? { imageId: imgId } : {}),
         status: 'active',
         lastMovementId: qty > 0 ? movId : '',
@@ -957,6 +1306,31 @@ export function useInventoryStore(source: InvSource) {
         categoryId: model.categoryId,
         size: model.size,
       };
+
+      const newBranchStocks: InvBranchStock[] = [
+        {
+          id: makeBranchStockId(targetBranchId, varId),
+          ownerId,
+          branchId: targetBranchId,
+          variantId: varId,
+          modelId: model.id,
+          qty,
+          lowStockThreshold: threshold,
+          lastMovementId: qty > 0 ? movId : '',
+        },
+      ];
+      if (targetBranchId !== DEFAULT_MAIN_BRANCH_ID) {
+        newBranchStocks.push({
+          id: makeBranchStockId(DEFAULT_MAIN_BRANCH_ID, varId),
+          ownerId,
+          branchId: DEFAULT_MAIN_BRANCH_ID,
+          variantId: varId,
+          modelId: model.id,
+          qty: 0,
+          lowStockThreshold: threshold,
+          lastMovementId: '',
+        });
+      }
 
       const image: InvImage | undefined =
         imgId && params.imageDataUrl
@@ -982,6 +1356,8 @@ export function useInventoryStore(source: InvSource) {
               source,
               refType: 'manual',
               refId: varId,
+              branchId: targetBranchId,
+              branchName: targetBranchName,
               createdAtMs: Date.now(),
             }
           : undefined;
@@ -989,6 +1365,7 @@ export function useInventoryStore(source: InvSource) {
       commitLocalState((prev) => ({
         ...prev,
         variants: [variant, ...prev.variants],
+        branchStock: [...newBranchStocks, ...prev.branchStock],
         models: prev.models.map((m) =>
           m.id === model.id ? { ...m, variantCount: (m.variantCount || 0) + 1 } : m
         ),
@@ -1001,12 +1378,15 @@ export function useInventoryStore(source: InvSource) {
     },
     [
       assertOnlineForCloudMutation,
+      branches,
       commitLocalState,
+      effectiveBranch,
+      effectiveBranchId,
       existingBarcodesSet,
       isCloudActive,
-      localState.barcodeCounter,
       models,
       ownerId,
+      settings.language,
       source,
     ]
   );
@@ -1022,6 +1402,7 @@ export function useInventoryStore(source: InvSource) {
       assertOnlineForCloudMutation();
       const existingVariant = variants.find((v) => v.id === params.variantId);
       if (!existingVariant) throw new Error('اللون غير موجود');
+      const cleanThreshold = Math.max(0, Math.trunc(Number(params.lowStockThreshold) || 0));
 
       if (isCloudActive) {
         await updateVariantInFirestore({
@@ -1029,8 +1410,11 @@ export function useInventoryStore(source: InvSource) {
           existingVariant,
           colorName: params.colorName,
           price: params.price,
-          lowStockThreshold: params.lowStockThreshold,
+          lowStockThreshold: cleanThreshold,
           imageDataUrl: params.imageDataUrl,
+          branchStockIdsToUpdateThreshold: branchStock
+            .filter((s) => s.variantId === existingVariant.id)
+            .map((s) => s.id),
         });
         return;
       }
@@ -1053,14 +1437,17 @@ export function useInventoryStore(source: InvSource) {
                 ...v,
                 colorName: params.colorName.trim().slice(0, 60),
                 price: Math.max(0, Number(params.price) || 0),
-                lowStockThreshold: Math.max(0, Math.trunc(Number(params.lowStockThreshold) || 0)),
+                lowStockThreshold: cleanThreshold,
                 imageId: nextImgId || undefined,
               }
             : v
         ),
+        branchStock: prev.branchStock.map((s) =>
+          s.variantId === existingVariant.id ? { ...s, lowStockThreshold: cleanThreshold } : s
+        ),
       }));
     },
-    [assertOnlineForCloudMutation, commitLocalState, isCloudActive, ownerId, variants]
+    [assertOnlineForCloudMutation, branchStock, commitLocalState, isCloudActive, ownerId, variants]
   );
 
   const softDeleteModel = useCallback(
@@ -1126,19 +1513,21 @@ export function useInventoryStore(source: InvSource) {
       if (modelVariants.some((v) => isVariantReferencedInSales(v.id))) {
         throw new Error('لا يمكن الحذف النهائي لموديل مرتبط بفواتير مبيعات');
       }
+      const varIds = new Set(modelVariants.map((v) => v.id));
+      const relatedStockIds = branchStock.filter((s) => varIds.has(s.variantId)).map((s) => s.id);
 
       if (isCloudActive) {
-        await permanentlyDeleteModelInFirestore(ownerId, model, modelVariants);
+        await permanentlyDeleteModelInFirestore(ownerId, model, modelVariants, relatedStockIds);
       } else {
-        const varIds = new Set(modelVariants.map((v) => v.id));
         commitLocalState((prev) => ({
           ...prev,
           models: prev.models.filter((m) => m.id !== modelId),
           variants: prev.variants.filter((v) => !varIds.has(v.id)),
+          branchStock: prev.branchStock.filter((s) => !varIds.has(s.variantId)),
         }));
       }
     },
-    [assertOnlineForCloudMutation, commitLocalState, isCloudActive, isVariantReferencedInSales, models, ownerId, variants]
+    [assertOnlineForCloudMutation, branchStock, commitLocalState, isCloudActive, isVariantReferencedInSales, models, ownerId, variants]
   );
 
   const softDeleteVariant = useCallback(
@@ -1188,34 +1577,50 @@ export function useInventoryStore(source: InvSource) {
       if (isVariantReferencedInSales(variantId)) {
         throw new Error('لا يمكن الحذف النهائي لصنف مرتبط بفاتورة مبيعات');
       }
+      const relatedStockIds = branchStock.filter((s) => s.variantId === variantId).map((s) => s.id);
       if (isCloudActive) {
-        await permanentlyDeleteVariantInFirestore(variant);
+        await permanentlyDeleteVariantInFirestore(variant, relatedStockIds);
       } else {
         commitLocalState((prev) => ({
           ...prev,
           variants: prev.variants.filter((v) => v.id !== variantId),
+          branchStock: prev.branchStock.filter((s) => s.variantId !== variantId),
         }));
       }
     },
-    [assertOnlineForCloudMutation, commitLocalState, isCloudActive, isVariantReferencedInSales, variants]
+    [assertOnlineForCloudMutation, branchStock, commitLocalState, isCloudActive, isVariantReferencedInSales, variants]
   );
 
   // --- Stock Mutations ---
   const adjustStock = useCallback(
     async (input: Omit<StockAdjustmentInput, 'source'>): Promise<InvMovement> => {
       assertOnlineForCloudMutation();
-      const fullInput: StockAdjustmentInput = { ...input, source };
+      const targetBranchId = input.branchId || effectiveBranchId;
+      const targetBranchObj = branches.find((b) => b.id === targetBranchId) || effectiveBranch;
+      const targetBranchName =
+        input.branchName || getBranchDisplayName(targetBranchObj, settings.language);
+      const fullInput: StockAdjustmentInput = {
+        ...input,
+        branchId: targetBranchId,
+        branchName: targetBranchName,
+        source,
+      };
       if (isCloudActive) {
         return adjustVariantStockTx({ ownerId, input: fullInput });
       }
 
+      const curLocal = localStateRef.current;
       const opId = (fullInput.operationId || generateInvId('mov')).slice(0, 96);
-      const existing = localState.movements.find((m) => m.id === opId);
+      const existing = curLocal.movements.find((m) => m.id === opId);
       if (existing) return existing;
 
-      const v = localState.variants.find((item) => item.id === fullInput.variantId);
+      const v = curLocal.variants.find((item) => item.id === fullInput.variantId);
       if (!v) throw new Error('الصنف غير موجود');
-      const qtyBefore = Math.max(0, Math.trunc(v.qty));
+      const qtyBefore = resolveVariantBranchQty({
+        variant: v,
+        branchId: targetBranchId,
+        branchStock: curLocal.branchStock,
+      });
       const amount = Math.max(0, Math.trunc(Number(fullInput.quantity) || 0));
       let qtyAfter = qtyBefore;
       if (fullInput.operation === 'add') qtyAfter = qtyBefore + amount;
@@ -1247,49 +1652,121 @@ export function useInventoryStore(source: InvSource) {
         source,
         refType: 'manual',
         refId: opId,
+        branchId: targetBranchId,
+        branchName: targetBranchName,
         createdAtMs: Date.now(),
       };
 
-      commitLocalState((prev) => ({
-        ...prev,
-        variants: prev.variants.map((item) =>
-          item.id === v.id ? { ...item, qty: qtyAfter, lastMovementId: opId } : item
-        ),
-        movements: [mov, ...prev.movements],
-      }));
+      const stockId = makeBranchStockId(targetBranchId, v.id);
+      const consolidatedAfter = Math.max(0, Math.trunc(v.qty) + delta);
+
+      commitLocalState((prev) => {
+        const hasStockRow = prev.branchStock.some((s) => s.id === stockId);
+        const nextBranchStock: InvBranchStock[] = hasStockRow
+          ? prev.branchStock.map((s) =>
+              s.id === stockId ? { ...s, qty: qtyAfter, lastMovementId: opId } : s
+            )
+          : [
+              ...prev.branchStock,
+              {
+                id: stockId,
+                ownerId,
+                branchId: targetBranchId,
+                variantId: v.id,
+                modelId: v.modelId,
+                qty: qtyAfter,
+                lowStockThreshold: v.lowStockThreshold,
+                lastMovementId: opId,
+              },
+            ];
+        return {
+          ...prev,
+          variants: prev.variants.map((item) =>
+            item.id === v.id ? { ...item, qty: consolidatedAfter, lastMovementId: opId } : item
+          ),
+          branchStock: nextBranchStock,
+          movements: [mov, ...prev.movements],
+        };
+      });
       return mov;
     },
-    [assertOnlineForCloudMutation, commitLocalState, isCloudActive, localState.movements, localState.variants, ownerId, source]
+    [
+      assertOnlineForCloudMutation,
+      branches,
+      commitLocalState,
+      effectiveBranch,
+      effectiveBranchId,
+      isCloudActive,
+      ownerId,
+      settings.language,
+      source,
+    ]
   );
 
   const transferStock = useCallback(
     async (input: Omit<TransferStockInput, 'source'>): Promise<[InvMovement, InvMovement]> => {
       assertOnlineForCloudMutation();
-      const fullInput: TransferStockInput = { ...input, source };
+      const fromBranchId = input.fromBranchId || effectiveBranchId;
+      const toBranchId = input.toBranchId || effectiveBranchId;
+      const fromBranchObj = branches.find((b) => b.id === fromBranchId) || effectiveBranch;
+      const toBranchObj = branches.find((b) => b.id === toBranchId) || effectiveBranch;
+      const fromBranchName =
+        input.fromBranchName || getBranchDisplayName(fromBranchObj, settings.language);
+      const toBranchName =
+        input.toBranchName || getBranchDisplayName(toBranchObj, settings.language);
+
+      const fullInput: TransferStockInput = {
+        ...input,
+        fromBranchId,
+        toBranchId,
+        fromBranchName,
+        toBranchName,
+        source,
+      };
       if (isCloudActive) {
         return transferStockTx({ ownerId, input: fullInput });
       }
 
+      const curLocal = localStateRef.current;
       const qty = Math.max(1, Math.trunc(Number(fullInput.quantity) || 0));
-      if (fullInput.fromVariantId === fullInput.toVariantId) {
-        throw new Error('اختر صنفين مختلفين للتحويل');
+      const sameVariant = fullInput.fromVariantId === fullInput.toVariantId;
+      if (sameVariant && fromBranchId === toBranchId) {
+        throw new Error('اختر فرعاً مختلفاً أو صنفاً مختلفاً للتحويل');
       }
-      const fromV = localState.variants.find((v) => v.id === fullInput.fromVariantId);
-      const toV = localState.variants.find((v) => v.id === fullInput.toVariantId);
+      const fromV = curLocal.variants.find((v) => v.id === fullInput.fromVariantId);
+      const toV = curLocal.variants.find((v) => v.id === fullInput.toVariantId);
       if (!fromV || !toV) throw new Error('أحد الصنفين غير موجود');
       if (fromV.status !== 'active' || toV.status !== 'active') {
         throw new Error('التحويل مسموح بين الأصناف النشطة فقط');
       }
-      if (fromV.qty < qty) {
-        throw new Error(`الكمية المتوفرة غير كافية في المصدر (${fromV.qty} < ${qty})`);
+
+      const fromQtyBefore = resolveVariantBranchQty({
+        variant: fromV,
+        branchId: fromBranchId,
+        branchStock: curLocal.branchStock,
+      });
+      const toQtyBefore = resolveVariantBranchQty({
+        variant: toV,
+        branchId: toBranchId,
+        branchStock: curLocal.branchStock,
+      });
+
+      if (fromQtyBefore < qty) {
+        throw new Error(`الكمية المتوفرة غير كافية في المصدر (${fromQtyBefore} < ${qty})`);
       }
+
+      const fromAfter = fromQtyBefore - qty;
+      const toAfter = toQtyBefore + qty;
 
       const refId = (fullInput.operationId || generateInvId('trf')).slice(0, 80);
       const outMovId = `${refId}_out`.slice(0, 96);
       const inMovId = `${refId}_in`.slice(0, 96);
       const nowMs = Date.now();
-      const reason =
-        fullInput.reason.trim().slice(0, 240) || `تحويل مخزون (${fromV.colorName} → ${toV.colorName})`;
+      const defaultReason =
+        fromBranchId !== toBranchId
+          ? `تحويل بين الفروع (${fromBranchName} → ${toBranchName})`
+          : `تحويل مخزون (${fromV.colorName} → ${toV.colorName})`;
+      const reason = fullInput.reason.trim().slice(0, 240) || defaultReason;
 
       const outMov: InvMovement = {
         id: outMovId,
@@ -1301,14 +1778,18 @@ export function useInventoryStore(source: InvSource) {
         colorName: fromV.colorName,
         sku: fromV.sku,
         barcode: fromV.barcode,
-        qtyBefore: fromV.qty,
-        qtyAfter: fromV.qty - qty,
+        qtyBefore: fromQtyBefore,
+        qtyAfter: fromAfter,
         delta: -qty,
         reason,
         source,
         refType: 'transfer',
         refId,
         transferPeerVariantId: toV.id,
+        branchId: fromBranchId,
+        branchName: fromBranchName,
+        transferPeerBranchId: toBranchId,
+        transferPeerBranchName: toBranchName,
         createdAtMs: nowMs,
       };
       const inMov: InvMovement = {
@@ -1321,30 +1802,79 @@ export function useInventoryStore(source: InvSource) {
         colorName: toV.colorName,
         sku: toV.sku,
         barcode: toV.barcode,
-        qtyBefore: toV.qty,
-        qtyAfter: toV.qty + qty,
+        qtyBefore: toQtyBefore,
+        qtyAfter: toAfter,
         delta: qty,
         reason,
         source,
         refType: 'transfer',
         refId,
         transferPeerVariantId: fromV.id,
+        branchId: toBranchId,
+        branchName: toBranchName,
+        transferPeerBranchId: fromBranchId,
+        transferPeerBranchName: fromBranchName,
         createdAtMs: nowMs + 1,
       };
 
-      commitLocalState((prev) => ({
-        ...prev,
-        variants: prev.variants.map((v) => {
-          if (v.id === fromV.id) return { ...v, qty: fromV.qty - qty, lastMovementId: outMovId };
-          if (v.id === toV.id) return { ...v, qty: toV.qty + qty, lastMovementId: inMovId };
-          return v;
-        }),
-        movements: [inMov, outMov, ...prev.movements],
-      }));
+      const fromStockId = makeBranchStockId(fromBranchId, fromV.id);
+      const toStockId = makeBranchStockId(toBranchId, toV.id);
+
+      commitLocalState((prev) => {
+        const stockMap = new Map<string, InvBranchStock>(prev.branchStock.map((s) => [s.id, s]));
+        stockMap.set(fromStockId, {
+          id: fromStockId,
+          ownerId,
+          branchId: fromBranchId,
+          variantId: fromV.id,
+          modelId: fromV.modelId,
+          qty: fromAfter,
+          lowStockThreshold: stockMap.get(fromStockId)?.lowStockThreshold ?? fromV.lowStockThreshold,
+          lastMovementId: outMovId,
+        });
+        stockMap.set(toStockId, {
+          id: toStockId,
+          ownerId,
+          branchId: toBranchId,
+          variantId: toV.id,
+          modelId: toV.modelId,
+          qty: toAfter,
+          lowStockThreshold: stockMap.get(toStockId)?.lowStockThreshold ?? toV.lowStockThreshold,
+          lastMovementId: inMovId,
+        });
+
+        return {
+          ...prev,
+          variants: prev.variants.map((v) => {
+            if (sameVariant && v.id === fromV.id) {
+              return { ...v, lastMovementId: inMovId };
+            }
+            if (!sameVariant && v.id === fromV.id) {
+              return { ...v, qty: Math.max(0, Math.trunc(v.qty) - qty), lastMovementId: outMovId };
+            }
+            if (!sameVariant && v.id === toV.id) {
+              return { ...v, qty: Math.max(0, Math.trunc(v.qty)) + qty, lastMovementId: inMovId };
+            }
+            return v;
+          }),
+          branchStock: Array.from(stockMap.values()),
+          movements: [inMov, outMov, ...prev.movements],
+        };
+      });
 
       return [outMov, inMov];
     },
-    [assertOnlineForCloudMutation, commitLocalState, isCloudActive, localState.variants, ownerId, source]
+    [
+      assertOnlineForCloudMutation,
+      branches,
+      commitLocalState,
+      effectiveBranch,
+      effectiveBranchId,
+      isCloudActive,
+      ownerId,
+      settings.language,
+      source,
+    ]
   );
 
   const recordPurchase = useCallback(
@@ -1352,13 +1882,27 @@ export function useInventoryStore(source: InvSource) {
       date: string;
       supplier: string;
       note: string;
+      branchId?: string;
+      branchName?: string;
       lines: Array<{ variantId: string; qty: number }>;
     }): Promise<{ purchase: InvPurchase; movements: InvMovement[] }> => {
       assertOnlineForCloudMutation();
+      const targetBranchId = params.branchId || effectiveBranchId;
+      const targetBranchObj = branches.find((b) => b.id === targetBranchId) || effectiveBranch;
+      const targetBranchName =
+        params.branchName || getBranchDisplayName(targetBranchObj, settings.language);
+
       if (isCloudActive) {
-        return recordPurchaseTx({ ownerId, ...params, source });
+        return recordPurchaseTx({
+          ownerId,
+          ...params,
+          branchId: targetBranchId,
+          branchName: targetBranchName,
+          source,
+        });
       }
 
+      const curLocal = localStateRef.current;
       const cleanLines = params.lines.filter((l) => l.qty > 0);
       if (!params.supplier.trim()) throw new Error('اسم المورد مطلوب');
       if (cleanLines.length === 0) throw new Error('أضف صنفاً واحداً على الأقل');
@@ -1367,16 +1911,26 @@ export function useInventoryStore(source: InvSource) {
       const nowMs = Date.now();
       const movs: InvMovement[] = [];
       const purchaseLines: InvPurchaseLine[] = [];
-      const deltaMap = new Map<string, { qtyAfter: number; movId: string }>();
+      const runningBranchQty = new Map<string, number>();
+      const totalAdded = new Map<string, number>();
+      const lastMovMap = new Map<string, string>();
 
       cleanLines.forEach((line, idx) => {
-        const v = localState.variants.find((item) => item.id === line.variantId);
+        const v = curLocal.variants.find((item) => item.id === line.variantId);
         if (!v) throw new Error('أحد الأصناف المحددة غير موجود');
-        const prevUpdated = deltaMap.get(v.id)?.qtyAfter ?? v.qty;
+        const initialBranchQty = resolveVariantBranchQty({
+          variant: v,
+          branchId: targetBranchId,
+          branchStock: curLocal.branchStock,
+        });
+        const prevQty = runningBranchQty.get(v.id) ?? initialBranchQty;
         const addQty = Math.max(1, Math.trunc(line.qty));
-        const qtyAfter = prevUpdated + addQty;
+        const qtyAfter = prevQty + addQty;
         const movId = `${purchaseId}_m${idx}`.slice(0, 96);
-        deltaMap.set(v.id, { qtyAfter, movId });
+        runningBranchQty.set(v.id, qtyAfter);
+        totalAdded.set(v.id, (totalAdded.get(v.id) || 0) + addQty);
+        lastMovMap.set(v.id, movId);
+
         purchaseLines.push({
           variantId: v.id,
           modelId: v.modelId,
@@ -1395,13 +1949,15 @@ export function useInventoryStore(source: InvSource) {
           colorName: v.colorName,
           sku: v.sku,
           barcode: v.barcode,
-          qtyBefore: prevUpdated,
+          qtyBefore: prevQty,
           qtyAfter,
           delta: addQty,
           reason: `توريد من المورد: ${params.supplier.trim()}`,
           source,
           refType: 'purchase',
           refId: purchaseId,
+          branchId: targetBranchId,
+          branchName: targetBranchName,
           createdAtMs: nowMs + idx,
         });
       });
@@ -1413,28 +1969,65 @@ export function useInventoryStore(source: InvSource) {
         supplier: params.supplier.trim().slice(0, 120),
         lines: purchaseLines,
         note: params.note.trim().slice(0, 400),
+        branchId: targetBranchId,
+        branchName: targetBranchName,
         createdAtMs: nowMs,
       };
 
-      commitLocalState((prev) => ({
-        ...prev,
-        variants: prev.variants.map((v) => {
-          const upd = deltaMap.get(v.id);
-          return upd ? { ...v, qty: upd.qtyAfter, lastMovementId: upd.movId } : v;
-        }),
-        movements: [...movs, ...prev.movements],
-        purchases: [purchase, ...prev.purchases],
-      }));
+      commitLocalState((prev) => {
+        const stockMap = new Map<string, InvBranchStock>(prev.branchStock.map((s) => [s.id, s]));
+        for (const [vid, finalQty] of runningBranchQty.entries()) {
+          const v = prev.variants.find((item) => item.id === vid);
+          if (!v) continue;
+          const sid = makeBranchStockId(targetBranchId, vid);
+          stockMap.set(sid, {
+            id: sid,
+            ownerId,
+            branchId: targetBranchId,
+            variantId: vid,
+            modelId: v.modelId,
+            qty: finalQty,
+            lowStockThreshold: stockMap.get(sid)?.lowStockThreshold ?? v.lowStockThreshold,
+            lastMovementId: lastMovMap.get(vid) || '',
+          });
+        }
+        return {
+          ...prev,
+          variants: prev.variants.map((v) => {
+            const added = totalAdded.get(v.id);
+            return added
+              ? { ...v, qty: Math.max(0, Math.trunc(v.qty)) + added, lastMovementId: lastMovMap.get(v.id) || '' }
+              : v;
+          }),
+          branchStock: Array.from(stockMap.values()),
+          movements: [...movs, ...prev.movements],
+          purchases: [purchase, ...prev.purchases],
+        };
+      });
 
       return { purchase, movements: movs };
     },
-    [assertOnlineForCloudMutation, commitLocalState, isCloudActive, localState.variants, ownerId, source]
+    [
+      assertOnlineForCloudMutation,
+      branches,
+      commitLocalState,
+      effectiveBranch,
+      effectiveBranchId,
+      isCloudActive,
+      ownerId,
+      settings.language,
+      source,
+    ]
   );
 
   // --- Smart Counting ---
   const startCountSession = useCallback(
-    async (title: string, note = ''): Promise<InvCountSession> => {
+    async (title: string, note = '', branchId?: string): Promise<InvCountSession> => {
       assertOnlineForCloudMutation();
+      const targetBranchId = branchId || effectiveBranchId;
+      const targetBranchObj = branches.find((b) => b.id === targetBranchId) || effectiveBranch;
+      const targetBranchName = getBranchDisplayName(targetBranchObj, settings.language);
+
       const session: InvCountSession = {
         id: generateInvId('cnt'),
         ownerId,
@@ -1446,6 +2039,8 @@ export function useInventoryStore(source: InvSource) {
         totalShortage: 0,
         totalSurplus: 0,
         note: note.trim().slice(0, 300),
+        branchId: targetBranchId,
+        branchName: targetBranchName,
       };
 
       if (isCloudActive) {
@@ -1460,7 +2055,16 @@ export function useInventoryStore(source: InvSource) {
       setActiveCountSessionId(session.id);
       return session;
     },
-    [assertOnlineForCloudMutation, commitLocalState, isCloudActive, ownerId]
+    [
+      assertOnlineForCloudMutation,
+      branches,
+      commitLocalState,
+      effectiveBranch,
+      effectiveBranchId,
+      isCloudActive,
+      ownerId,
+      settings.language,
+    ]
   );
 
   const scanOrUpdateCountItem = useCallback(
@@ -1471,13 +2075,23 @@ export function useInventoryStore(source: InvSource) {
       setExactCount?: number;
     }): Promise<InvCountItem> => {
       assertOnlineForCloudMutation();
+      const session = counts.find((c) => c.id === params.sessionId);
+      const sessionBranchId = session?.branchId || effectiveBranchId;
+      const baseVariant = variants.find((v) => v.id === params.variant.id) || params.variant;
+      const branchQty = resolveVariantBranchQty({
+        variant: baseVariant,
+        branchId: sessionBranchId,
+        branchStock,
+      });
+
       const existingList = countItemsBySession[params.sessionId] || [];
       const currentMap = new Map(existingList.map((i) => [i.variantId, i]));
       const { nextMap, item } = applyCountScan({
         items: currentMap,
-        variant: params.variant,
+        variant: { ...baseVariant, qty: branchQty },
         sessionId: params.sessionId,
         ownerId,
+        branchId: sessionBranchId,
         delta: params.delta,
         setExactCount: params.setExactCount,
       });
@@ -1495,7 +2109,17 @@ export function useInventoryStore(source: InvSource) {
       }
       return item;
     },
-    [assertOnlineForCloudMutation, commitLocalState, countItemsBySession, isCloudActive, ownerId]
+    [
+      assertOnlineForCloudMutation,
+      branchStock,
+      commitLocalState,
+      countItemsBySession,
+      counts,
+      effectiveBranchId,
+      isCloudActive,
+      ownerId,
+      variants,
+    ]
   );
 
   const approveCountSession = useCallback(
@@ -1511,18 +2135,39 @@ export function useInventoryStore(source: InvSource) {
       }
 
       if (session.status !== 'draft') throw new Error('تم اعتماد أو إلغاء الجرد مسبقاً');
-      const summary = summarizeCountItems(items);
+      const curLocal = localStateRef.current;
+      const sessionBranchId = session.branchId || DEFAULT_MAIN_BRANCH_ID;
+      const sessionBranchObj = curLocal.branches.find((b) => b.id === sessionBranchId);
+      const sessionBranchName =
+        session.branchName || getBranchDisplayName(sessionBranchObj, settings.language);
+
+      let totalExpected = 0;
+      let totalCounted = 0;
+      let totalShortage = 0;
+      let totalSurplus = 0;
       const nowMs = Date.now();
       const movs: InvMovement[] = [];
-      const qtyUpdates = new Map<string, { qty: number; movId: string }>();
+      const qtyUpdates = new Map<string, { qtyAfter: number; delta: number; movId: string }>();
 
       items.forEach((item, idx) => {
-        const v = localState.variants.find((x) => x.id === item.variantId);
+        const v = curLocal.variants.find((x) => x.id === item.variantId);
         if (!v) return;
-        const delta = item.countedQty - v.qty;
+        const qtyBefore = resolveVariantBranchQty({
+          variant: v,
+          branchId: sessionBranchId,
+          branchStock: curLocal.branchStock,
+        });
+        const qtyAfter = Math.max(0, Math.trunc(item.countedQty));
+        const delta = qtyAfter - qtyBefore;
+
+        totalExpected += qtyBefore;
+        totalCounted += qtyAfter;
+        if (delta < 0) totalShortage += Math.abs(delta);
+        if (delta > 0) totalSurplus += delta;
+
         if (delta !== 0) {
           const movId = `cnt_${session.id}_${v.id}`.slice(0, 96);
-          qtyUpdates.set(v.id, { qty: item.countedQty, movId });
+          qtyUpdates.set(v.id, { qtyAfter, delta, movId });
           movs.push({
             id: movId,
             ownerId,
@@ -1533,43 +2178,66 @@ export function useInventoryStore(source: InvSource) {
             colorName: v.colorName,
             sku: v.sku,
             barcode: v.barcode,
-            qtyBefore: v.qty,
-            qtyAfter: item.countedQty,
+            qtyBefore,
+            qtyAfter,
             delta,
             reason: `تسوية جرد: ${session.title}`,
             source,
             refType: 'count',
             refId: session.id,
+            branchId: sessionBranchId,
+            branchName: sessionBranchName,
             createdAtMs: nowMs + idx,
           });
         }
       });
 
-      commitLocalState((prev) => ({
-        ...prev,
-        variants: prev.variants.map((v) => {
-          const upd = qtyUpdates.get(v.id);
-          return upd ? { ...v, qty: upd.qty, lastMovementId: upd.movId } : v;
-        }),
-        movements: [...movs, ...prev.movements],
-        counts: prev.counts.map((c) =>
-          c.id === sessionId
-            ? {
-                ...c,
-                status: 'approved',
-                approvedAtMs: nowMs,
-                totalExpected: summary.totalExpected,
-                totalCounted: summary.totalCounted,
-                totalShortage: summary.totalShortage,
-                totalSurplus: summary.totalSurplus,
-              }
-            : c
-        ),
-      }));
+      commitLocalState((prev) => {
+        const stockMap = new Map<string, InvBranchStock>(prev.branchStock.map((s) => [s.id, s]));
+        for (const [vid, upd] of qtyUpdates.entries()) {
+          const v = prev.variants.find((x) => x.id === vid);
+          if (!v) continue;
+          const sid = makeBranchStockId(sessionBranchId, vid);
+          stockMap.set(sid, {
+            id: sid,
+            ownerId,
+            branchId: sessionBranchId,
+            variantId: vid,
+            modelId: v.modelId,
+            qty: upd.qtyAfter,
+            lowStockThreshold: stockMap.get(sid)?.lowStockThreshold ?? v.lowStockThreshold,
+            lastMovementId: upd.movId,
+          });
+        }
+        return {
+          ...prev,
+          variants: prev.variants.map((v) => {
+            const upd = qtyUpdates.get(v.id);
+            return upd
+              ? { ...v, qty: Math.max(0, Math.trunc(v.qty) + upd.delta), lastMovementId: upd.movId }
+              : v;
+          }),
+          branchStock: Array.from(stockMap.values()),
+          movements: [...movs, ...prev.movements],
+          counts: prev.counts.map((c) =>
+            c.id === sessionId
+              ? {
+                  ...c,
+                  status: 'approved',
+                  approvedAtMs: nowMs,
+                  totalExpected,
+                  totalCounted,
+                  totalShortage,
+                  totalSurplus,
+                }
+              : c
+          ),
+        };
+      });
 
       return movs;
     },
-    [assertOnlineForCloudMutation, commitLocalState, countItemsBySession, counts, isCloudActive, localState.variants, ownerId, source]
+    [assertOnlineForCloudMutation, commitLocalState, countItemsBySession, counts, isCloudActive, ownerId, settings.language, source]
   );
 
   const cancelCountSession = useCallback(
@@ -1589,10 +2257,17 @@ export function useInventoryStore(source: InvSource) {
 
   // --- Excel Import ---
   const importValidatedExcelRows = useCallback(
-    async (rows: ExcelImportValidatedRow[]): Promise<{ modelsCreated: number; variantsCreated: number }> => {
+    async (
+      rows: ExcelImportValidatedRow[],
+      branchId?: string
+    ): Promise<{ modelsCreated: number; variantsCreated: number }> => {
       assertOnlineForCloudMutation();
       const valid = rows.filter((r) => r.isValid && r.matchedCategoryId);
       if (valid.length === 0) throw new Error('لا توجد صفوف صالحة للاستيراد');
+
+      const targetBranchId = branchId || effectiveBranchId;
+      const targetBranchObj = branches.find((b) => b.id === targetBranchId) || effectiveBranch;
+      const targetBranchName = getBranchDisplayName(targetBranchObj, settings.language);
 
       const grouped = new Map<string, ExcelImportValidatedRow[]>();
       for (const row of valid) {
@@ -1613,6 +2288,8 @@ export function useInventoryStore(source: InvSource) {
           categoryId: first.matchedCategoryId!,
           size: first.size,
           notes: first.notes,
+          branchId: targetBranchId,
+          branchName: targetBranchName,
           variants: groupRows.map((r) => ({
             colorName: r.colorName,
             qty: r.qty,
@@ -1627,13 +2304,15 @@ export function useInventoryStore(source: InvSource) {
 
       return { modelsCreated, variantsCreated };
     },
-    [assertOnlineForCloudMutation, createModelWithVariants]
+    [assertOnlineForCloudMutation, branches, createModelWithVariants, effectiveBranch, effectiveBranchId, settings.language]
   );
 
   // --- Backup & Restore ---
   const createBackup = useCallback(
     async (kind: 'manual' | 'auto_daily' = 'manual', note = ''): Promise<{ record: InvBackupRecord; payload: InvBackupPayload }> => {
       const payload = buildInventoryBackupPayload({
+        branches,
+        branchStock,
         categories,
         models,
         variants,
@@ -1660,7 +2339,6 @@ export function useInventoryStore(source: InvSource) {
       };
 
       if (isCloudActive && isOnline) {
-        // Store compact metadata + hash in Firestore (full JSON stays downloadable locally to respect 1MB doc cap)
         const cloudMeta: InvBackupRecord = {
           ...record,
           payloadJson:
@@ -1676,7 +2354,7 @@ export function useInventoryStore(source: InvSource) {
 
       return { record, payload };
     },
-    [backups, categories, commitLocalState, images, isCloudActive, isOnline, models, movements, ownerId, purchases, saleLinks, settings, variants]
+    [branchStock, branches, categories, commitLocalState, images, isCloudActive, isOnline, models, movements, ownerId, purchases, saleLinks, settings, variants]
   );
 
   // Daily automatic backup check (once per calendar day when there is inventory data)
@@ -1698,9 +2376,17 @@ export function useInventoryStore(source: InvSource) {
   const restoreFromBackupPayload = useCallback(
     async (payload: InvBackupPayload): Promise<void> => {
       assertOnlineForCloudMutation();
+      const restoredBranches =
+        Array.isArray(payload.branches) && payload.branches.length > 0
+          ? payload.branches
+          : [buildDefaultBranch(ownerId)];
+      const restoredBranchStock = Array.isArray(payload.branchStock) ? payload.branchStock : [];
+
       if (!isCloudActive) {
         commitLocalState((prev) => ({
           ...prev,
+          branches: restoredBranches.map((b) => ({ ...b, ownerId: 'local' })),
+          branchStock: restoredBranchStock.map((s) => ({ ...s, ownerId: 'local' })),
           categories: payload.categories.map((c) => ({ ...c, ownerId: 'local' })),
           models: payload.models.map((m) => ({ ...m, ownerId: 'local' })),
           variants: payload.variants.map((v) => ({ ...v, ownerId: 'local' })),
@@ -1713,9 +2399,18 @@ export function useInventoryStore(source: InvSource) {
         return;
       }
 
-      // Cloud restore: batch upsert categories, models, variants, images, settings
-      // Chunk into 400-write Firestore batches safely
+      // Cloud restore: batch upsert branches, branchStock, categories, models, variants, images
       const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+      for (const br of restoredBranches) {
+        ops.push((b) =>
+          b.set(invDoc('branches', br.id), { ...br, ownerId, createdAt: serverTimestamp(), updatedAt: serverTimestamp() })
+        );
+      }
+      for (const bs of restoredBranchStock) {
+        ops.push((b) =>
+          b.set(invDoc('branchStock', bs.id), { ...bs, ownerId, createdAt: serverTimestamp(), updatedAt: serverTimestamp() })
+        );
+      }
       for (const c of payload.categories) {
         ops.push((b) =>
           b.set(invDoc('categories', c.id), { ...c, ownerId, createdAt: serverTimestamp(), updatedAt: serverTimestamp() })
@@ -1736,7 +2431,7 @@ export function useInventoryStore(source: InvSource) {
           b.set(invDoc('variants', v.id), { ...v, ownerId, createdAt: serverTimestamp(), updatedAt: serverTimestamp() })
         );
         ops.push((b) =>
-          b.set(invDoc('barcodes', v.barcode), {
+          b.set(invDoc('barcodes', makeBarcodeDocId(ownerId, v.barcode)), {
             barcode: v.barcode,
             ownerId,
             variantId: v.id,
@@ -1775,23 +2470,6 @@ export function useInventoryStore(source: InvSource) {
   );
 
   // --- Sales Invoice Integration ---
-  const lookupVariantByBarcode = useCallback(
-    async (rawCode: string): Promise<{ variant: InvVariant; imageUrl: string } | null> => {
-      const localMatch = findActiveVariantByBarcodeOrSku(rawCode, activeVariants);
-      if (localMatch) {
-        return {
-          variant: localMatch,
-          imageUrl: resolveVariantImageUrl(localMatch, activeModels, imageMap),
-        };
-      }
-      if (isCloudActive && isOnline && ownerId && ownerId !== 'local') {
-        return lookupActiveVariantByBarcodeInFirestore({ ownerId, rawCode });
-      }
-      return null;
-    },
-    [activeModels, activeVariants, imageMap, isCloudActive, isOnline, ownerId]
-  );
-
   const getSaleLinkForCustomer = useCallback(
     (customerId: string): InvSaleLink | undefined =>
       saleLinks.find((l) => l.customerId === customerId),
@@ -1799,10 +2477,19 @@ export function useInventoryStore(source: InvSource) {
   );
 
   const upsertSaleLink = useCallback(
-    async (customerId: string, lines: InvSaleLine[]): Promise<void> => {
+    async (
+      customerId: string,
+      lines: InvSaleLine[],
+      branchId?: string,
+      branchName?: string
+    ): Promise<void> => {
+      const resolvedBranchId = branchId || effectiveBranchId;
+      const targetBranchObj = branches.find((b) => b.id === resolvedBranchId) || effectiveBranch;
+      const resolvedBranchName =
+        branchName || getBranchDisplayName(targetBranchObj, settings.language);
+
       if (isCloudActive) {
         if (!isOnline) {
-          // Local cache fallback until outbox
           commitLocalState((prev) => {
             const exists = prev.saleLinks.find((l) => l.customerId === customerId);
             if (exists && exists.state !== 'pending') return prev;
@@ -1811,6 +2498,8 @@ export function useInventoryStore(source: InvSource) {
               ownerId,
               lines,
               state: 'pending',
+              branchId: resolvedBranchId,
+              branchName: resolvedBranchName,
             };
             return {
               ...prev,
@@ -1821,7 +2510,13 @@ export function useInventoryStore(source: InvSource) {
           });
           return;
         }
-        await upsertSaleLinkInFirestore({ ownerId, customerId, lines });
+        await upsertSaleLinkInFirestore({
+          ownerId,
+          customerId,
+          lines,
+          branchId: resolvedBranchId,
+          branchName: resolvedBranchName,
+        });
         return;
       }
 
@@ -1834,6 +2529,8 @@ export function useInventoryStore(source: InvSource) {
           ownerId,
           lines,
           state: 'pending',
+          branchId: resolvedBranchId,
+          branchName: resolvedBranchName,
         };
         return {
           ...prev,
@@ -1843,7 +2540,7 @@ export function useInventoryStore(source: InvSource) {
         };
       });
     },
-    [commitLocalState, isCloudActive, isOnline, ownerId]
+    [branches, commitLocalState, effectiveBranch, effectiveBranchId, isCloudActive, isOnline, ownerId, settings.language]
   );
 
   const queueSaleOutboxJob = useCallback((job: Omit<InvSaleOutboxJob, 'id' | 'queuedAtMs'>) => {
@@ -1878,6 +2575,7 @@ export function useInventoryStore(source: InvSource) {
       const res = computeSaleDeduction({
         link,
         variants: curLocal.variants,
+        branchStock: curLocal.branchStock,
         existingMovements: curLocal.movements,
         source,
       });
@@ -1895,6 +2593,7 @@ export function useInventoryStore(source: InvSource) {
       commitLocalState((prev) => ({
         ...prev,
         variants: res.nextVariants,
+        branchStock: res.nextBranchStock ?? prev.branchStock,
         movements: [...res.newMovements, ...prev.movements],
         saleLinks: prev.saleLinks.map((l) => (l.customerId === customerId ? res.nextLink : l)),
       }));
@@ -1922,6 +2621,7 @@ export function useInventoryStore(source: InvSource) {
       const res = computeSaleRestore({
         link,
         variants: curLocal.variants,
+        branchStock: curLocal.branchStock,
         existingMovements: curLocal.movements,
         source,
         cancelReason,
@@ -1932,6 +2632,7 @@ export function useInventoryStore(source: InvSource) {
       commitLocalState((prev) => ({
         ...prev,
         variants: res.nextVariants,
+        branchStock: res.nextBranchStock ?? prev.branchStock,
         movements: [...res.newMovements, ...prev.movements],
         saleLinks: prev.saleLinks.map((l) => (l.customerId === customerId ? res.nextLink : l)),
       }));
@@ -1981,6 +2682,18 @@ export function useInventoryStore(source: InvSource) {
     lastSyncedAtMs,
     syncError,
     outboxCount: outboxJobs.length,
+    branches,
+    activeBranches,
+    branchStock,
+    activeBranchId,
+    setActiveBranchId,
+    effectiveBranch,
+    effectiveBranchId,
+    isConsolidatedAll,
+    branchVariants,
+    activeBranchVariants,
+    getVariantBranchQty,
+    getVariantBranchesSummary,
     categories,
     activeCategories,
     models,
@@ -2000,6 +2713,11 @@ export function useInventoryStore(source: InvSource) {
     backups,
     lowStockAlerts,
     // Actions
+    addBranch,
+    updateBranch,
+    softDeleteBranch,
+    restoreBranch,
+    permanentDeleteBranch,
     addCategory,
     renameCategory,
     moveModelsToCategory,
@@ -2028,7 +2746,6 @@ export function useInventoryStore(source: InvSource) {
     createBackup,
     restoreFromBackupPayload,
     updateSettings,
-    lookupVariantByBarcode,
     getSaleLinkForCustomer,
     upsertSaleLink,
     deductSaleForCustomer,

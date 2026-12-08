@@ -1,11 +1,81 @@
 export type EyeTuple = [string, string, string];
 
-export type UsageType = 'distance' | 'reading' | '';
+export type UsageType = 'distance' | 'reading' | 'distance_reading' | '';
 
 export const USAGE_TYPE_LABELS: Record<Exclude<UsageType, ''>, string> = {
   distance: 'مسافات',
   reading: 'قراءة',
+  distance_reading: 'مسافات وقراءة',
 };
+
+export type FamilyRelationship = 'father' | 'mother' | 'brother' | 'sister' | 'son';
+
+export const FAMILY_RELATIONSHIP_LABELS: Record<FamilyRelationship, string> = {
+  father: 'أب',
+  mother: 'أم',
+  brother: 'أخ',
+  sister: 'أخت',
+  son: 'ابن',
+};
+
+export interface InvoiceGlassesItem {
+  id: string;
+  frame: string;
+  lens: string;
+  framePrice: number;
+  lensPrice: number;
+  usageType: UsageType;
+  r: EyeTuple;
+  l: EyeTuple;
+  readingR?: EyeTuple | null;
+  readingL?: EyeTuple | null;
+  add?: string;
+  ipd?: string;
+  invVariantId?: string;
+  invQty?: number;
+}
+
+export interface CustomerProfileDefaultRx {
+  usageType: UsageType;
+  r: EyeTuple;
+  l: EyeTuple;
+  readingR?: EyeTuple | null;
+  readingL?: EyeTuple | null;
+  add?: string;
+  ipd?: string;
+}
+
+export interface CustomerProfile {
+  id: string;
+  ownerId?: string;
+  name: string;
+  phone: string;
+  birthday: string;
+  familyId?: string;
+  familyRole?: FamilyRelationship | '';
+  defaultRx?: CustomerProfileDefaultRx | null;
+  notes?: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+  isVirtual?: boolean;
+}
+
+export interface FamilyMemberLink {
+  customerId: string;
+  role: FamilyRelationship;
+  addedAtMs: number;
+}
+
+export interface FamilyGroup {
+  id: string;
+  ownerId?: string;
+  name: string;
+  primaryCustomerId: string;
+  members: FamilyMemberLink[];
+  notes?: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
 
 export interface CustomerRecord {
   id: string;
@@ -22,6 +92,12 @@ export interface CustomerRecord {
   photo: string;
   r: EyeTuple;
   l: EyeTuple;
+  readingR?: EyeTuple | null;
+  readingL?: EyeTuple | null;
+  glassesItems?: InvoiceGlassesItem[];
+  customerProfileId?: string;
+  familyId?: string;
+  familyRole?: FamilyRelationship | '';
   add?: string;
   ipd?: string;
   birthday?: string;
@@ -47,6 +123,9 @@ export interface TrackOrderRecord {
   ph: string;
   r: EyeTuple;
   l: EyeTuple;
+  readingR?: EyeTuple | null;
+  readingL?: EyeTuple | null;
+  glassesItems?: InvoiceGlassesItem[];
   add?: string;
   ipd?: string;
   usageType?: UsageType;
@@ -100,6 +179,7 @@ export interface ShopSettings {
   feedbackWaTemplate?: string;
   birthdayWaTemplate?: string;
   publicBaseUrl: string;
+  trackingPortalUrl?: string;
   websiteUrl?: string;
   autoTransferWebOrdersToWhatsApp?: boolean;
 }
@@ -172,6 +252,22 @@ export interface PendingRepairSyncOp {
   repairId: string;
   record?: RepairRecord;
   tok?: string;
+  queuedAt: number;
+}
+
+export interface PendingCustomerProfileSyncOp {
+  id: string;
+  type: 'upsert' | 'delete';
+  profileId: string;
+  profile?: CustomerProfile;
+  queuedAt: number;
+}
+
+export interface PendingFamilySyncOp {
+  id: string;
+  type: 'upsert' | 'delete';
+  familyId: string;
+  family?: FamilyGroup;
   queuedAt: number;
 }
 
@@ -316,6 +412,8 @@ export type SyncState = 'synced' | 'syncing' | 'offline' | 'local-only' | 'error
 
 export type SyncCollectionKey =
   | 'customers'
+  | 'customerProfiles'
+  | 'families'
   | 'prices'
   | 'repairs'
   | 'webProducts'

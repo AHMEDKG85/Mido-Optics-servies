@@ -1,4 +1,6 @@
 import {
+  DEFAULT_MAIN_BRANCH_ID,
+  InvBranchStock,
   InvMovement,
   InvSaleLine,
   InvSaleLink,
@@ -6,6 +8,7 @@ import {
   InvSource,
   InvVariant,
 } from '../types';
+import { makeBranchStockId } from './inventoryDb';
 
 export const INV_SALE_OUTBOX_STORAGE_KEY = 'mido_inv_sale_outbox_v1';
 
@@ -24,7 +27,23 @@ export interface LocalSaleApplyResult {
   shortfallMessage?: string;
   nextLink: InvSaleLink;
   nextVariants: InvVariant[];
+  nextBranchStock?: InvBranchStock[];
   newMovements: InvMovement[];
+}
+
+function getBranchRowQtyForCompute(
+  variant: InvVariant,
+  branchId: string,
+  branchStockMap: Map<string, InvBranchStock>,
+  hasAnyBranchRow: boolean
+): number {
+  const stockId = makeBranchStockId(branchId, variant.id);
+  const existing = branchStockMap.get(stockId);
+  if (existing) return Math.max(0, Math.trunc(existing.qty));
+  if (branchId === DEFAULT_MAIN_BRANCH_ID && !hasAnyBranchRow) {
+    return Math.max(0, Math.trunc(variant.qty));
+  }
+  return 0;
 }
 
 /**
@@ -33,15 +52,17 @@ export interface LocalSaleApplyResult {
  * - Never deducts twice if state === 'deducted' or movement ID already exists.
  * - Never deducts if link is 'cancelled' or has no inventory-controlled lines.
  * - Never lets stock go negative; marks link as 'shortfall' if insufficient qty.
+ * - When branchStock is provided, checks and deducts from the invoice's branchId and keeps consolidated variant.qty in sync.
  */
 export function computeSaleDeduction(params: {
   link: InvSaleLink;
   variants: InvVariant[];
+  branchStock?: InvBranchStock[];
   existingMovements: InvMovement[];
   source: InvSource;
   nowMs?: number;
 }): LocalSaleApplyResult {
-  const { link, variants, existingMovements, source, nowMs = Date.now() } = params;
+  const { link, variants, branchStock, existingMovements, source, nowMs = Date.now() } = params;
 
   if (link.state === 'deducted') {
     return {
@@ -49,6 +70,7 @@ export function computeSaleDeduction(params: {
       alreadyDone: true,
       nextLink: link,
       nextVariants: variants,
+      nextBranchStock: branchStock,
       newMovements: [],
     };
   }
@@ -58,9 +80,15 @@ export function computeSaleDeduction(params: {
       applied: false,
       nextLink: link,
       nextVariants: variants,
+      nextBranchStock: branchStock,
       newMovements: [],
     };
   }
+
+  const branchId = link.branchId || DEFAULT_MAIN_BRANCH_ID;
+  const useBranchLedger = Array.isArray(branchStock);
+  const branchStockMap = new Map((branchStock || []).map((s) => [s.id, { ...s }]));
+  const variantsWithBranchRows = new Set((branchStock || []).map((s) => s.variantId));
 
   const existingMovementIds = new Set(existingMovements.map((m) => m.id));
   const variantMap = new Map(variants.map((v) => [v.id, { ...v }]));
@@ -83,28 +111,53 @@ export function computeSaleDeduction(params: {
           shortfallNote: `Missing variant ${line.variantId}`,
         },
         nextVariants: variants,
-        newMovements: [],
-      };
-    }
-    const qtyToDeduct = Math.max(1, Math.trunc(line.qty));
-    if (target.qty < qtyToDeduct) {
-      return {
-        applied: false,
-        shortfall: true,
-        shortfallMessage: `الرصيد غير كافٍ للصنف ${target.modelName} (${target.colorName}): المتوفر ${target.qty} والمطلوب ${qtyToDeduct}`,
-        nextLink: {
-          ...link,
-          state: 'shortfall',
-          shortfallNote: `Insufficient stock for ${target.modelName} (${target.colorName}): ${target.qty} < ${qtyToDeduct}`,
-        },
-        nextVariants: variants,
+        nextBranchStock: branchStock,
         newMovements: [],
       };
     }
 
-    const qtyBefore = target.qty;
+    const qtyToDeduct = Math.max(1, Math.trunc(line.qty));
+    const availableBranchQty = useBranchLedger
+      ? getBranchRowQtyForCompute(target, branchId, branchStockMap, variantsWithBranchRows.has(target.id))
+      : target.qty;
+
+    if (availableBranchQty < qtyToDeduct) {
+      const branchLabel = link.branchName ? ` في ${link.branchName}` : '';
+      return {
+        applied: false,
+        shortfall: true,
+        shortfallMessage: `الرصيد غير كافٍ للصنف ${target.modelName} (${target.colorName})${branchLabel}: المتوفر ${availableBranchQty} والمطلوب ${qtyToDeduct}`,
+        nextLink: {
+          ...link,
+          state: 'shortfall',
+          shortfallNote: `Insufficient stock (${branchId}) for ${target.modelName} (${target.colorName}): ${availableBranchQty} < ${qtyToDeduct}`,
+        },
+        nextVariants: variants,
+        nextBranchStock: branchStock,
+        newMovements: [],
+      };
+    }
+
+    const qtyBefore = availableBranchQty;
     const qtyAfter = qtyBefore - qtyToDeduct;
-    target.qty = qtyAfter;
+
+    if (useBranchLedger) {
+      const stockId = makeBranchStockId(branchId, target.id);
+      const prevRow = branchStockMap.get(stockId);
+      branchStockMap.set(stockId, {
+        id: stockId,
+        ownerId: link.ownerId,
+        branchId,
+        variantId: target.id,
+        modelId: target.modelId,
+        qty: qtyAfter,
+        lowStockThreshold: prevRow?.lowStockThreshold ?? target.lowStockThreshold,
+        lastMovementId: movId,
+      });
+      variantsWithBranchRows.add(target.id);
+    }
+
+    target.qty = Math.max(0, target.qty - qtyToDeduct);
     target.lastMovementId = movId;
     variantMap.set(target.id, target);
 
@@ -125,6 +178,8 @@ export function computeSaleDeduction(params: {
       source,
       refType: 'sale',
       refId: link.customerId,
+      branchId,
+      ...(link.branchName ? { branchName: link.branchName } : {}),
       createdAtMs: nowMs,
     });
   }
@@ -133,11 +188,13 @@ export function computeSaleDeduction(params: {
     applied: true,
     nextLink: {
       ...link,
+      branchId,
       state: 'deducted',
       deductedAtMs: nowMs,
       shortfallNote: undefined,
     },
     nextVariants: variants.map((v) => variantMap.get(v.id) ?? v),
+    nextBranchStock: useBranchLedger ? Array.from(branchStockMap.values()) : undefined,
     newMovements,
   };
 }
@@ -147,10 +204,12 @@ export function computeSaleDeduction(params: {
  * Ensures:
  * - Never restores twice if state === 'cancelled' or movement ID already exists.
  * - If link was 'pending' or 'shortfall' (never deducted), transitions to 'cancelled' with 0 stock change.
+ * - Restores to the invoice's branchId and keeps consolidated variant.qty in sync.
  */
 export function computeSaleRestore(params: {
   link: InvSaleLink;
   variants: InvVariant[];
+  branchStock?: InvBranchStock[];
   existingMovements: InvMovement[];
   source: InvSource;
   cancelReason?: string;
@@ -159,6 +218,7 @@ export function computeSaleRestore(params: {
   const {
     link,
     variants,
+    branchStock,
     existingMovements,
     source,
     cancelReason = 'إلغاء فاتورة البيع',
@@ -171,6 +231,7 @@ export function computeSaleRestore(params: {
       alreadyDone: true,
       nextLink: link,
       nextVariants: variants,
+      nextBranchStock: branchStock,
       newMovements: [],
     };
   }
@@ -185,9 +246,15 @@ export function computeSaleRestore(params: {
         cancelReason,
       },
       nextVariants: variants,
+      nextBranchStock: branchStock,
       newMovements: [],
     };
   }
+
+  const branchId = link.branchId || DEFAULT_MAIN_BRANCH_ID;
+  const useBranchLedger = Array.isArray(branchStock);
+  const branchStockMap = new Map((branchStock || []).map((s) => [s.id, { ...s }]));
+  const variantsWithBranchRows = new Set((branchStock || []).map((s) => s.variantId));
 
   const existingMovementIds = new Set(existingMovements.map((m) => m.id));
   const variantMap = new Map(variants.map((v) => [v.id, { ...v }]));
@@ -207,9 +274,28 @@ export function computeSaleRestore(params: {
     if (!target) continue;
 
     const qtyToRestore = Math.max(1, Math.trunc(line.qty));
-    const qtyBefore = target.qty;
+    const qtyBefore = useBranchLedger
+      ? getBranchRowQtyForCompute(target, branchId, branchStockMap, variantsWithBranchRows.has(target.id))
+      : target.qty;
     const qtyAfter = qtyBefore + qtyToRestore;
-    target.qty = qtyAfter;
+
+    if (useBranchLedger) {
+      const stockId = makeBranchStockId(branchId, target.id);
+      const prevRow = branchStockMap.get(stockId);
+      branchStockMap.set(stockId, {
+        id: stockId,
+        ownerId: link.ownerId,
+        branchId,
+        variantId: target.id,
+        modelId: target.modelId,
+        qty: qtyAfter,
+        lowStockThreshold: prevRow?.lowStockThreshold ?? target.lowStockThreshold,
+        lastMovementId: restoreId,
+      });
+      variantsWithBranchRows.add(target.id);
+    }
+
+    target.qty = target.qty + qtyToRestore;
     target.lastMovementId = restoreId;
     variantMap.set(target.id, target);
 
@@ -230,6 +316,8 @@ export function computeSaleRestore(params: {
       source,
       refType: 'sale',
       refId: link.customerId,
+      branchId,
+      ...(link.branchName ? { branchName: link.branchName } : {}),
       createdAtMs: nowMs,
     });
   }
@@ -238,11 +326,13 @@ export function computeSaleRestore(params: {
     applied: true,
     nextLink: {
       ...link,
+      branchId,
       state: 'cancelled',
       restoredAtMs: nowMs,
       cancelReason,
     },
     nextVariants: variants.map((v) => variantMap.get(v.id) ?? v),
+    nextBranchStock: useBranchLedger ? Array.from(branchStockMap.values()) : undefined,
     newMovements,
   };
 }

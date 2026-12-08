@@ -1,17 +1,32 @@
 import React, { useMemo, useState } from 'react';
 import { History, PackagePlus, Plus, Trash2, X } from 'lucide-react';
 import { getInvDict, getMovementTypeLabel, getSourceLabel } from '../i18n';
-import { InvLanguage, InvMovement, InvMovementType, InvPurchase, InvVariant } from '../types';
+import { getBranchDisplayName, resolveVariantBranchQty } from '../lib/branches';
+import {
+  DEFAULT_MAIN_BRANCH_ID,
+  InvBranch,
+  InvBranchStock,
+  InvLanguage,
+  InvMovement,
+  InvMovementType,
+  InvPurchase,
+  InvVariant,
+} from '../types';
 
 interface MovementsViewProps {
   lang: InvLanguage;
   movements: InvMovement[];
   purchases: InvPurchase[];
   variants: InvVariant[];
+  branches?: InvBranch[];
+  branchStock?: InvBranchStock[];
+  effectiveBranchId?: string;
   onRecordPurchase: (params: {
     date: string;
     supplier: string;
     note: string;
+    branchId?: string;
+    branchName?: string;
     lines: Array<{ variantId: string; qty: number }>;
   }) => Promise<unknown>;
   onToast: (msg: string) => void;
@@ -22,19 +37,27 @@ export const MovementsView: React.FC<MovementsViewProps> = ({
   movements,
   purchases,
   variants,
+  branches = [],
+  branchStock = [],
+  effectiveBranchId = DEFAULT_MAIN_BRANCH_ID,
   onRecordPurchase,
   onToast,
 }) => {
   const dict = getInvDict(lang);
   const activeVariants = variants.filter((v) => v.status === 'active');
+  const activeBranches = branches
+    .filter((b) => b.status === 'active')
+    .sort((a, b) => a.sortOrder - b.sortOrder);
 
   const [typeFilter, setTypeFilter] = useState<string>('all');
   const [sourceFilter, setSourceFilter] = useState<string>('all');
+  const [branchFilter, setBranchFilter] = useState<string>('all');
   const [purchaseOpen, setPurchaseOpen] = useState(false);
 
   const [supplier, setSupplier] = useState('');
   const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [note, setNote] = useState('');
+  const [purchaseBranchId, setPurchaseBranchId] = useState(effectiveBranchId);
   const [lines, setLines] = useState<Array<{ variantId: string; qty: string }>>([]);
   const [saving, setSaving] = useState(false);
 
@@ -42,14 +65,22 @@ export const MovementsView: React.FC<MovementsViewProps> = ({
     return movements.filter((m) => {
       if (typeFilter !== 'all' && m.type !== typeFilter) return false;
       if (sourceFilter !== 'all' && m.source !== sourceFilter) return false;
+      if (
+        branchFilter !== 'all' &&
+        (m.branchId || DEFAULT_MAIN_BRANCH_ID) !== branchFilter &&
+        m.transferPeerBranchId !== branchFilter
+      ) {
+        return false;
+      }
       return true;
     });
-  }, [movements, typeFilter, sourceFilter]);
+  }, [movements, typeFilter, sourceFilter, branchFilter]);
 
   const openPurchaseModal = () => {
     setSupplier('');
     setDate(new Date().toISOString().slice(0, 10));
     setNote('');
+    setPurchaseBranchId(effectiveBranchId || activeBranches[0]?.id || DEFAULT_MAIN_BRANCH_ID);
     setLines(activeVariants[0] ? [{ variantId: activeVariants[0].id, qty: '1' }] : []);
     setPurchaseOpen(true);
   };
@@ -58,10 +89,13 @@ export const MovementsView: React.FC<MovementsViewProps> = ({
     e.preventDefault();
     setSaving(true);
     try {
+      const targetB = activeBranches.find((b) => b.id === purchaseBranchId);
       await onRecordPurchase({
         date,
         supplier: supplier.trim(),
         note: note.trim(),
+        branchId: targetB?.id || purchaseBranchId || DEFAULT_MAIN_BRANCH_ID,
+        branchName: targetB ? getBranchDisplayName(targetB, lang) : undefined,
         lines: lines.map((l) => ({
           variantId: l.variantId,
           qty: Math.max(0, Math.trunc(Number(l.qty) || 0)),
@@ -124,6 +158,22 @@ export const MovementsView: React.FC<MovementsViewProps> = ({
             <option value="inventory_website">{getSourceLabel('inventory_website', lang)}</option>
             <option value="mido_app">{getSourceLabel('mido_app', lang)}</option>
           </select>
+
+          {activeBranches.length > 0 && (
+            <select
+              value={branchFilter}
+              onChange={(e) => setBranchFilter(e.target.value)}
+              aria-label="Filter movement branch"
+              className="min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#15232f] text-xs font-semibold"
+            >
+              <option value="all">{lang === 'en' ? 'All Branches' : 'كل الفروع'}</option>
+              {activeBranches.map((b) => (
+                <option key={b.id} value={b.id}>
+                  [{b.code}] {getBranchDisplayName(b, lang)}
+                </option>
+              ))}
+            </select>
+          )}
         </div>
 
         <button
@@ -157,6 +207,7 @@ export const MovementsView: React.FC<MovementsViewProps> = ({
                 <th className="px-3 py-2.5 text-center">{lang === 'en' ? 'Before' : 'قبل'}</th>
                 <th className="px-3 py-2.5 text-center">{lang === 'en' ? 'Change' : 'التغيير'}</th>
                 <th className="px-3 py-2.5 text-center">{lang === 'en' ? 'After' : 'بعد'}</th>
+                <th className="px-3 py-2.5 text-start">{lang === 'en' ? 'Branch' : 'الفرع'}</th>
                 <th className="px-3 py-2.5 text-start">{lang === 'en' ? 'Source' : 'المصدر'}</th>
                 <th className="px-3 py-2.5 text-start">{dict.fields.reason}</th>
               </tr>
@@ -190,6 +241,10 @@ export const MovementsView: React.FC<MovementsViewProps> = ({
                     {m.delta >= 0 ? `+${m.delta}` : m.delta}
                   </td>
                   <td className="px-3 py-2.5 text-center tabular-nums font-bold">{m.qtyAfter}</td>
+                  <td className="px-3 py-2.5 whitespace-nowrap text-slate-600 dark:text-slate-300">
+                    {m.branchName || 'MAIN'}
+                    {m.transferPeerBranchName ? ` ↔ ${m.transferPeerBranchName}` : ''}
+                  </td>
                   <td className="px-3 py-2.5 whitespace-nowrap">
                     {getSourceLabel(m.source, lang)}
                   </td>
@@ -219,6 +274,12 @@ export const MovementsView: React.FC<MovementsViewProps> = ({
               <div key={p.id} className="py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
                 <div>
                   <span className="font-bold">{p.supplier}</span>
+                  {p.branchName && (
+                    <>
+                      <span className="text-slate-400 mx-1.5">·</span>
+                      <span className="font-semibold text-[#8f6c1e] dark:text-[#e8cf8b]">{p.branchName}</span>
+                    </>
+                  )}
                   <span className="text-slate-400 mx-1.5">·</span>
                   <span className="tabular-nums text-slate-500">{p.date}</span>
                   {p.note && <span className="text-slate-500 mx-1.5">· {p.note}</span>}
@@ -278,6 +339,25 @@ export const MovementsView: React.FC<MovementsViewProps> = ({
                 </div>
               </div>
 
+              {activeBranches.length > 0 && (
+                <div>
+                  <label className="text-xs font-semibold block mb-1">
+                    {lang === 'en' ? 'Target Branch' : 'الفرع المستلم للتوريد'}
+                  </label>
+                  <select
+                    value={purchaseBranchId}
+                    onChange={(e) => setPurchaseBranchId(e.target.value)}
+                    className="w-full min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0d1722] text-xs"
+                  >
+                    {activeBranches.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        [{b.code}] {getBranchDisplayName(b, lang)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-bold">
@@ -309,11 +389,21 @@ export const MovementsView: React.FC<MovementsViewProps> = ({
                       }
                       className="flex-1 min-h-[38px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0d1722] text-xs"
                     >
-                      {activeVariants.map((v) => (
-                        <option key={v.id} value={v.id}>
-                          {v.modelName} · {v.colorName} ({v.qty})
-                        </option>
-                      ))}
+                      {activeVariants.map((v) => {
+                        const bQty =
+                          activeBranches.length > 0
+                            ? resolveVariantBranchQty({
+                                variant: v,
+                                branchId: purchaseBranchId,
+                                branchStock,
+                              })
+                            : v.qty;
+                        return (
+                          <option key={v.id} value={v.id}>
+                            {v.modelName} · {v.colorName} ({bQty})
+                          </option>
+                        );
+                      })}
                     </select>
                     <input
                       type="number"

@@ -52,6 +52,8 @@ interface SyncStatusPageProps {
 
 const COLLECTION_LABELS: Record<SyncCollectionKey, string> = {
   customers: 'العملاء',
+  customerProfiles: 'ملفات العملاء',
+  families: 'العائلات',
   prices: 'الأسعار',
   repairs: 'التصليحات',
   webProducts: 'منتجات الموقع',

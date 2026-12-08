@@ -1,9 +1,13 @@
 import React, { useMemo, useState } from 'react';
 import { Download } from 'lucide-react';
 import { getMovementTypeLabel, getSourceLabel } from '../i18n';
+import { getBranchDisplayName } from '../lib/branches';
 import { exportInventoryToExcel } from '../lib/excel';
 import { buildInventoryReports } from '../lib/reports';
 import {
+  ALL_BRANCHES_ID,
+  InvBranch,
+  InvBranchStock,
   InvCategory,
   InvCountSession,
   InvLanguage,
@@ -24,6 +28,7 @@ type ReportTabId =
   | 'low_stock'
   | 'shortages'
   | 'surpluses'
+  | 'by_branch'
   | 'by_category'
   | 'by_model'
   | 'by_color';
@@ -36,6 +41,9 @@ interface ReportsViewProps {
   movements: InvMovement[];
   purchases: InvPurchase[];
   counts: InvCountSession[];
+  branches?: InvBranch[];
+  branchStock?: InvBranchStock[];
+  initialBranchId?: string;
   onToast: (msg: string) => void;
 }
 
@@ -47,11 +55,15 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   movements,
   purchases,
   counts,
+  branches = [],
+  branchStock = [],
+  initialBranchId = ALL_BRANCHES_ID,
   onToast,
 }) => {
   const [activeReport, setActiveReport] = useState<ReportTabId>('current');
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
+  const [branchId, setBranchId] = useState(initialBranchId || ALL_BRANCHES_ID);
   const [categoryId, setCategoryId] = useState('all');
   const [modelId, setModelId] = useState('all');
   const [colorQuery, setColorQuery] = useState('');
@@ -59,10 +71,15 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
   const activeCategories = categories.filter((c) => c.status === 'active');
   const activeModels = models.filter((m) => m.status === 'active');
+  const activeBranches = branches
+    .filter((b) => b.status === 'active')
+    .sort((a, b) => a.sortOrder - b.sortOrder);
 
   const report = useMemo(
     () =>
       buildInventoryReports({
+        branches,
+        branchStock,
         categories,
         models,
         variants,
@@ -72,17 +89,19 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         filter: {
           dateFrom: dateFrom || undefined,
           dateTo: dateTo || undefined,
+          branchId,
           categoryId,
           modelId,
           colorQuery,
           barcodeQuery,
         },
       }),
-    [categories, models, variants, movements, purchases, counts, dateFrom, dateTo, categoryId, modelId, colorQuery, barcodeQuery]
+    [branches, branchStock, categories, models, variants, movements, purchases, counts, dateFrom, dateTo, branchId, categoryId, modelId, colorQuery, barcodeQuery]
   );
 
   const reportTabs: Array<{ id: ReportTabId; ar: string; en: string }> = [
     { id: 'current', ar: 'المخزون الحالي', en: 'Current Inventory' },
+    { id: 'by_branch', ar: 'حسب الفروع', en: 'By Branch' },
     { id: 'movements', ar: 'حركات المخزون', en: 'Inventory Movements' },
     { id: 'sales_qty', ar: 'كميات المبيعات', en: 'Sales Quantities' },
     { id: 'purchases_qty', ar: 'كميات المشتريات', en: 'Purchase Quantities' },
@@ -118,6 +137,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 variants: report.filteredVariants,
                 categories,
                 movements: report.filteredMovements,
+                branches,
+                branchStock,
               }).then(() => onToast(lang === 'en' ? 'Report exported to Excel' : 'تم تصدير التقرير لإكسل'))
             }
             className="min-h-[36px] px-3 rounded-xl bg-emerald-600 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
@@ -127,7 +148,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           </button>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5">
           <div>
             <label className="text-[11px] text-slate-500 block mb-1">
               {lang === 'en' ? 'From Date' : 'من تاريخ'}
@@ -150,6 +171,25 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               className="w-full min-h-[36px] px-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0d1722] text-xs"
             />
           </div>
+          {activeBranches.length > 0 && (
+            <div>
+              <label className="text-[11px] text-slate-500 block mb-1">
+                {lang === 'en' ? 'Branch' : 'الفرع'}
+              </label>
+              <select
+                value={branchId}
+                onChange={(e) => setBranchId(e.target.value)}
+                className="w-full min-h-[36px] px-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0d1722] text-xs"
+              >
+                <option value={ALL_BRANCHES_ID}>{lang === 'en' ? 'All Branches' : 'كل الفروع'}</option>
+                {activeBranches.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    [{b.code}] {getBranchDisplayName(b, lang)}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
           <div>
             <label className="text-[11px] text-slate-500 block mb-1">
               {lang === 'en' ? 'Category' : 'التصنيف'}
@@ -412,6 +452,43 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               </tbody>
             </table>
           </div>
+        )}
+
+        {activeReport === 'by_branch' && (
+          <table className="w-full border-collapse text-xs">
+            <thead>
+              <tr className="bg-[#e3f2fb]/75 dark:bg-[#1b3042] text-[#8f6c1e] dark:text-[#e8cf8b] font-bold">
+                <th className="px-3 py-2.5 text-start">{lang === 'en' ? 'Code' : 'الكود'}</th>
+                <th className="px-3 py-2.5 text-start">{lang === 'en' ? 'Branch' : 'الفرع'}</th>
+                <th className="px-3 py-2.5 text-center">{lang === 'en' ? 'In-Stock' : 'أصناف متوفرة'}</th>
+                <th className="px-3 py-2.5 text-center">{lang === 'en' ? 'Total Units' : 'القطع'}</th>
+                <th className="px-3 py-2.5 text-center">{lang === 'en' ? 'Low' : 'منخفض'}</th>
+                <th className="px-3 py-2.5 text-center">{lang === 'en' ? 'Out' : 'نافد'}</th>
+                <th className="px-3 py-2.5 text-center">{lang === 'en' ? 'Sold' : 'مباع'}</th>
+                <th className="px-3 py-2.5 text-center">{lang === 'en' ? 'Purchased' : 'مورّد'}</th>
+                <th className="px-3 py-2.5 text-center">{lang === 'en' ? 'Selling Value' : 'القيمة البيعية'}</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+              {report.byBranch.map((b) => (
+                <tr key={b.branchId}>
+                  <td dir="ltr" className="px-3 py-2 font-mono-num font-bold text-[#8f6c1e] dark:text-[#e8cf8b]">
+                    {b.code}
+                  </td>
+                  <td className="px-3 py-2 font-bold">
+                    {lang === 'en' ? b.branchName : b.branchNameAr || b.branchName}
+                  </td>
+                  <td className="px-3 py-2 text-center tabular-nums">{b.variantsWithStock}</td>
+                  <td className="px-3 py-2 text-center tabular-nums font-extrabold">{b.totalQty}</td>
+                  <td className="px-3 py-2 text-center tabular-nums text-amber-700 dark:text-amber-300">{b.lowStockCount}</td>
+                  <td className="px-3 py-2 text-center tabular-nums text-rose-700 dark:text-rose-400">{b.outOfStockCount}</td>
+                  <td className="px-3 py-2 text-center tabular-nums font-bold">{b.soldQty}</td>
+                  <td className="px-3 py-2 text-center tabular-nums text-emerald-700 dark:text-emerald-400 font-bold">{b.purchasedQty}</td>
+                  <td className="px-3 py-2 text-center tabular-nums font-bold">{b.sellingValue}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         )}
 
         {activeReport === 'by_category' && (

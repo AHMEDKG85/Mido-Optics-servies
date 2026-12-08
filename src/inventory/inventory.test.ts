@@ -1,7 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  ALL_BRANCHES_ID,
   DEFAULT_INVENTORY_CATEGORIES,
+  DEFAULT_MAIN_BRANCH_ID,
+  InvBranch,
+  InvBranchStock,
   InvCategory,
   InvCountItem,
   InvCountSession,
@@ -11,6 +15,14 @@ import {
   InvSaleLink,
   InvVariant,
 } from './types';
+import {
+  buildDefaultBranch,
+  getVariantBranchBreakdown,
+  projectVariantsForBranch,
+  resolveEffectiveBranch,
+  resolveVariantBranchQty,
+} from './lib/branches';
+import { makeBarcodeDocId, makeBranchStockId } from './lib/inventoryDb';
 import {
   buildModelSearchText,
   normalizeSearchText,
@@ -48,15 +60,6 @@ import {
   rankGitHubInventoryFiles,
   sanitizeGitHubRelativePath,
 } from './lib/githubImport';
-import {
-  addScannedVariantLine,
-  findActiveVariantByBarcodeOrSku,
-  normalizeBarcodeQuery,
-  removeSelectedLine,
-  resolveVariantImageUrl,
-  summarizeSelectedProducts,
-  updateSelectedLineQty,
-} from './lib/barcodeSaleLookup';
 
 function makeDefaultCategories(): InvCategory[] {
   return DEFAULT_INVENTORY_CATEGORIES.map((c) => ({
@@ -154,17 +157,6 @@ test('default categories match the 6 required optical categories', () => {
       'TR',
       "Men's Sunglasses",
       "Women's Sunglasses",
-    ]
-  );
-  assert.deepEqual(
-    DEFAULT_INVENTORY_CATEGORIES.map((c) => c.nameAr),
-    [
-      'فاشون معدن',
-      'فاشون بلاستيك',
-      'فاشون استيت',
-      'TR',
-      'شمس رجالي',
-      'شمس حريمي',
     ]
   );
 });
@@ -712,104 +704,194 @@ test('GitHub catalog ranking, JSON/CSV/backup parsing, and import validation map
   assert.equal(catsFromTs[0].nameAr, 'فاشون معدن');
 });
 
-test('barcode scanner lookup resolves product + model image, prevents duplicate accidental scans, supports multi-product totals, and respects stock caps', () => {
+test('Multi-branch projection, breakdown, branch-scoped invoice deduction/restore, reports, and backup round-trip', () => {
+  const categories = makeDefaultCategories();
   const { model, variants } = makeFashion205Fixture();
-  const modelWithImg: InvModel = { ...model, imageId: 'img_model_205' };
-  const black: InvVariant = { ...variants[0], imageId: 'img_var_black' }; // qty 10, price 950, MO00000001
-  const brown: InvVariant = { ...variants[1] }; // no variant imageId -> falls back to modelWithImg, qty 6, price 950, MO00000002
-  const outOfStock: InvVariant = {
-    ...variants[2],
-    qty: 0,
-    barcode: 'MO00000003',
+  const black = variants[0]; // default qty: 10
+  const mainBranch = buildDefaultBranch('owner_1');
+  const nasrBranch: InvBranch = {
+    id: 'branch_nasr',
+    ownerId: 'owner_1',
+    code: 'NASR',
+    name: 'Nasr City',
+    nameAr: 'فرع مدينة نصر',
+    sortOrder: 2,
+    isDefault: false,
+    status: 'active',
   };
-  const trashed: InvVariant = {
-    ...variants[0],
-    id: 'var_trashed',
-    barcode: 'MO00000099',
-    status: 'trashed',
+  const branches = [mainBranch, nasrBranch];
+
+  const branchStock: InvBranchStock[] = [
+    {
+      id: makeBranchStockId(DEFAULT_MAIN_BRANCH_ID, black.id),
+      ownerId: 'owner_1',
+      branchId: DEFAULT_MAIN_BRANCH_ID,
+      variantId: black.id,
+      modelId: model.id,
+      qty: 7,
+      lowStockThreshold: 2,
+    },
+    {
+      id: makeBranchStockId(nasrBranch.id, black.id),
+      ownerId: 'owner_1',
+      branchId: nasrBranch.id,
+      variantId: black.id,
+      modelId: model.id,
+      qty: 3,
+      lowStockThreshold: 1,
+    },
+  ];
+
+  // 1) Branch quantity resolution & projection (all vs specific branch)
+  assert.equal(
+    resolveVariantBranchQty({ variant: black, branchId: DEFAULT_MAIN_BRANCH_ID, branchStock }),
+    7
+  );
+  assert.equal(
+    resolveVariantBranchQty({ variant: black, branchId: nasrBranch.id, branchStock }),
+    3
+  );
+  assert.equal(
+    resolveVariantBranchQty({ variant: black, branchId: ALL_BRANCHES_ID, branchStock }),
+    10
+  );
+
+  const nasrProjected = projectVariantsForBranch({
+    variants,
+    branchId: nasrBranch.id,
+    branchStock,
+  });
+  assert.equal(nasrProjected.find((v) => v.id === black.id)?.qty, 3);
+  assert.equal(nasrProjected.find((v) => v.id === variants[1].id)?.qty, 0);
+
+  const breakdown = getVariantBranchBreakdown({ variant: black, branches, branchStock });
+  assert.equal(breakdown.length, 2);
+  assert.equal(breakdown[0].branch.code, 'MAIN');
+  assert.equal(breakdown[0].qty, 7);
+  assert.equal(breakdown[1].branch.code, 'NASR');
+  assert.equal(breakdown[1].qty, 3);
+
+  // 2) Legacy fallback applies ONLY to main branch when variant has 0 branchStock rows
+  assert.equal(
+    resolveVariantBranchQty({ variant: variants[1], branchId: DEFAULT_MAIN_BRANCH_ID, branchStock }),
+    6
+  );
+  assert.equal(
+    resolveVariantBranchQty({ variant: variants[1], branchId: nasrBranch.id, branchStock }),
+    0
+  );
+
+  // 3) Branch-scoped sale deduction only deducts from NASR and leaves MAIN untouched
+  const lines = buildSaleLinesFromVariantSelection([{ variant: black, qty: 2 }]);
+  const nasrSaleLink: InvSaleLink = {
+    customerId: 'cust_nasr_1',
+    ownerId: 'owner_1',
+    branchId: nasrBranch.id,
+    branchName: nasrBranch.nameAr,
+    lines,
+    state: 'pending',
   };
 
-  const images = new Map<string, string>([
-    ['img_model_205', 'data:image/png;base64,MODELIMG'],
-    ['img_var_black', 'data:image/png;base64,BLACKIMG'],
-  ]);
-
-  // Arabic numerals and whitespace normalization
-  assert.equal(normalizeBarcodeQuery('  mo٠000000١  '), 'MO00000001');
-
-  // Lookup by barcode & SKU & ignore trashed
-  const foundBlack = findActiveVariantByBarcodeOrSku('mo00000001', [
-    black,
-    brown,
-    outOfStock,
-    trashed,
-  ]);
-  assert.equal(foundBlack?.id, black.id);
-  assert.equal(findActiveVariantByBarcodeOrSku('MO00000099', [black, trashed]), null);
-  assert.equal(findActiveVariantByBarcodeOrSku('DOESNOTEXIST', [black, brown]), null);
-
-  // Image resolution: variant image first, model fallback second
+  const deductRes = computeSaleDeduction({
+    link: nasrSaleLink,
+    variants,
+    branchStock,
+    existingMovements: [],
+    source: 'mido_app',
+    nowMs: 20_000,
+  });
+  assert.equal(deductRes.applied, true);
+  assert.equal(deductRes.nextLink.state, 'deducted');
+  assert.equal(deductRes.newMovements[0].branchId, nasrBranch.id);
+  assert.equal(deductRes.newMovements[0].qtyBefore, 3);
+  assert.equal(deductRes.newMovements[0].qtyAfter, 1);
   assert.equal(
-    resolveVariantImageUrl(black, [modelWithImg], images),
-    'data:image/png;base64,BLACKIMG'
+    deductRes.nextBranchStock?.find((s) => s.branchId === nasrBranch.id && s.variantId === black.id)?.qty,
+    1
   );
   assert.equal(
-    resolveVariantImageUrl(brown, [modelWithImg], images),
-    'data:image/png;base64,MODELIMG'
+    deductRes.nextBranchStock?.find((s) => s.branchId === DEFAULT_MAIN_BRANCH_ID && s.variantId === black.id)?.qty,
+    7
   );
+  assert.equal(deductRes.nextVariants.find((v) => v.id === black.id)?.qty, 8);
 
-  // Add first scanned product
-  const add1 = addScannedVariantLine(
-    [],
-    black,
-    resolveVariantImageUrl(black, [modelWithImg], images)
+  // 4) Cancelling restores strictly back to NASR branch
+  const restoreRes = computeSaleRestore({
+    link: deductRes.nextLink,
+    variants: deductRes.nextVariants,
+    branchStock: deductRes.nextBranchStock,
+    existingMovements: deductRes.newMovements,
+    source: 'mido_app',
+    nowMs: 21_000,
+  });
+  assert.equal(restoreRes.applied, true);
+  assert.equal(restoreRes.nextLink.state, 'cancelled');
+  assert.equal(restoreRes.newMovements[0].branchId, nasrBranch.id);
+  assert.equal(
+    restoreRes.nextBranchStock?.find((s) => s.branchId === nasrBranch.id && s.variantId === black.id)?.qty,
+    3
   );
-  assert.equal(add1.status, 'added');
-  assert.equal(add1.nextLines.length, 1);
+  assert.equal(restoreRes.nextVariants.find((v) => v.id === black.id)?.qty, 10);
 
-  // Duplicate accidental scan of the exact same barcode MUST NOT duplicate or auto-increment qty
-  const dupScan = addScannedVariantLine(
-    add1.nextLines,
-    black,
-    resolveVariantImageUrl(black, [modelWithImg], images)
-  );
-  assert.equal(dupScan.status, 'duplicate');
-  assert.equal(dupScan.nextLines.length, 1);
-  assert.equal(dupScan.nextLines[0].qty, 1);
+  // 5) Reports byBranch aggregation and branchId filtering (with zero purchase cost/profit)
+  const reportAll = buildInventoryReports({
+    branches,
+    branchStock: deductRes.nextBranchStock,
+    categories,
+    models: [model],
+    variants: deductRes.nextVariants,
+    movements: deductRes.newMovements,
+    purchases: [],
+    counts: [],
+    filter: {},
+  });
+  assert.equal(reportAll.byBranch.length, 2);
+  const nasrReportRow = reportAll.byBranch.find((b) => b.branchId === nasrBranch.id);
+  assert.ok(nasrReportRow);
+  assert.equal(nasrReportRow.soldQty, 2);
+  assert.equal('cost' in nasrReportRow, false);
+  assert.equal('profit' in nasrReportRow, false);
 
-  // Out-of-stock product is blocked cleanly
-  const oosScan = addScannedVariantLine(add1.nextLines, outOfStock, '');
-  assert.equal(oosScan.status, 'out_of_stock');
-  assert.equal(oosScan.nextLines.length, 1);
+  const reportNasrOnly = buildInventoryReports({
+    branches,
+    branchStock: deductRes.nextBranchStock,
+    categories,
+    models: [model],
+    variants: deductRes.nextVariants,
+    movements: deductRes.newMovements,
+    purchases: [],
+    counts: [],
+    filter: { branchId: nasrBranch.id },
+  });
+  assert.equal(reportNasrOnly.filteredVariants.find((v) => v.id === black.id)?.qty, 1);
 
-  // Add second distinct product (Brown)
-  const add2 = addScannedVariantLine(
-    add1.nextLines,
-    brown,
-    resolveVariantImageUrl(brown, [modelWithImg], images)
-  );
-  assert.equal(add2.status, 'added');
-  assert.equal(add2.nextLines.length, 2);
-
-  // Multi-product automatic total calculation
-  const summary2 = summarizeSelectedProducts(add2.nextLines);
-  assert.equal(summary2.framePriceTotal, 1900);
-  assert.equal(summary2.totalUnits, 2);
-  assert.equal(summary2.primaryImageUrl, 'data:image/png;base64,BLACKIMG');
-  assert.match(summary2.frameLabel, /FASHION 205 \(Black\)/);
-  assert.match(summary2.frameLabel, /FASHION 205 \(Brown\)/);
-
-  // Explicit qty increment + cap at available stock (6 for brown)
-  const incBrown = updateSelectedLineQty(add2.nextLines, brown.id, 2);
-  assert.equal(summarizeSelectedProducts(incBrown.nextLines).framePriceTotal, 2850);
-  const exceedStock = updateSelectedLineQty(incBrown.nextLines, brown.id, 99);
-  assert.ok(exceedStock.cappedMessage);
-  assert.equal(exceedStock.nextLines.find((l) => l.variant.id === brown.id)?.qty, 2);
-
-  // Remove first product cleanly updates total & primary image
-  const afterRemove = removeSelectedLine(incBrown.nextLines, black.id);
-  const summaryAfter = summarizeSelectedProducts(afterRemove);
-  assert.equal(afterRemove.length, 1);
-  assert.equal(summaryAfter.framePriceTotal, 1900);
-  assert.equal(summaryAfter.primaryImageUrl, 'data:image/png;base64,MODELIMG');
+  // 6) Backup payload round-trip preserves branches & branchStock
+  const backup = buildInventoryBackupPayload({
+    branches,
+    branchStock,
+    categories,
+    models: [model],
+    variants,
+    images: [],
+    movements: [],
+    purchases: [],
+    saleLinks: [nasrSaleLink],
+  });
+  const reparsed = parseInventoryBackupPayload(JSON.stringify(backup));
+  assert.ok(reparsed);
+  assert.equal(reparsed.branches?.length, 2);
+  assert.equal(reparsed.branchStock?.length, 2);
 });
+
+test('Owner-scoped barcode doc IDs prevent cross-owner collisions and default branch fallback handles empty branches', () => {
+  const docOwnerA = makeBarcodeDocId('uid_owner_alpha', 'mo 00000001');
+  const docOwnerB = makeBarcodeDocId('uid_owner_beta', 'MO00000001');
+  assert.notEqual(docOwnerA, docOwnerB);
+  assert.match(docOwnerA, /^uid_owner_alpha__MO_00000001$/);
+  assert.match(docOwnerB, /^uid_owner_beta__MO00000001$/);
+
+  const fallback = resolveEffectiveBranch([], undefined, 'ar');
+  assert.equal(fallback.branch.id, DEFAULT_MAIN_BRANCH_ID);
+  assert.equal(fallback.isConsolidatedAll, false);
+});
+

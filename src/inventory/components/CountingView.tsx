@@ -1,8 +1,17 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Camera, CheckCircle2, ClipboardCheck, Keyboard, Minus, Plus, XCircle } from 'lucide-react';
 import { getInvDict } from '../i18n';
+import { getBranchDisplayName, projectVariantsForBranch } from '../lib/branches';
 import { summarizeCountItems } from '../lib/counting';
-import { InvCountItem, InvCountSession, InvLanguage, InvVariant } from '../types';
+import {
+  DEFAULT_MAIN_BRANCH_ID,
+  InvBranch,
+  InvBranchStock,
+  InvCountItem,
+  InvCountSession,
+  InvLanguage,
+  InvVariant,
+} from '../types';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
 
 interface CountingViewProps {
@@ -12,7 +21,10 @@ interface CountingViewProps {
   activeCountSessionId: string | null;
   onSelectSession: (id: string | null) => void;
   variants: InvVariant[];
-  onStartSession: (title: string, note: string) => Promise<InvCountSession>;
+  branches?: InvBranch[];
+  branchStock?: InvBranchStock[];
+  effectiveBranchId?: string;
+  onStartSession: (title: string, note: string, branchId?: string) => Promise<InvCountSession>;
   onScanOrUpdateItem: (params: {
     sessionId: string;
     variant: InvVariant;
@@ -31,6 +43,9 @@ export const CountingView: React.FC<CountingViewProps> = ({
   activeCountSessionId,
   onSelectSession,
   variants,
+  branches = [],
+  branchStock = [],
+  effectiveBranchId = DEFAULT_MAIN_BRANCH_ID,
   onStartSession,
   onScanOrUpdateItem,
   onApproveSession,
@@ -38,12 +53,14 @@ export const CountingView: React.FC<CountingViewProps> = ({
   onToast,
 }) => {
   const dict = getInvDict(lang);
-  const activeVariants = variants.filter((v) => v.status === 'active');
+  const activeBranches = branches
+    .filter((b) => b.status === 'active')
+    .sort((a, b) => a.sortOrder - b.sortOrder);
 
   const [newTitle, setNewTitle] = useState('');
   const [newNote, setNewNote] = useState('');
+  const [sessionBranchId, setSessionBranchId] = useState(effectiveBranchId);
   const [scanCode, setScanCode] = useState('');
-  const [manualVariantId, setManualVariantId] = useState(activeVariants[0]?.id || '');
   const [scannerOpen, setScannerOpen] = useState(false);
   const [busy, setBusy] = useState(false);
 
@@ -54,13 +71,27 @@ export const CountingView: React.FC<CountingViewProps> = ({
     }
   }, [activeCountSessionId, counts, onSelectSession]);
 
+  const currentSession = counts.find((c) => c.id === activeCountSessionId) || null;
+  const targetSessionBranchId = currentSession?.branchId || sessionBranchId || DEFAULT_MAIN_BRANCH_ID;
+
+  const activeVariants = useMemo(() => {
+    const rawActive = variants.filter((v) => v.status === 'active');
+    if (activeBranches.length === 0) return rawActive;
+    return projectVariantsForBranch({
+      variants: rawActive,
+      branchId: targetSessionBranchId,
+      branchStock,
+    });
+  }, [variants, activeBranches.length, targetSessionBranchId, branchStock]);
+
+  const [manualVariantId, setManualVariantId] = useState(activeVariants[0]?.id || '');
+
   useEffect(() => {
     if (!manualVariantId && activeVariants[0]) {
       setManualVariantId(activeVariants[0].id);
     }
   }, [activeVariants, manualVariantId]);
 
-  const currentSession = counts.find((c) => c.id === activeCountSessionId) || null;
   const currentItems = currentSession ? countItemsBySession[currentSession.id] || [] : [];
   const summary = summarizeCountItems(currentItems);
 
@@ -68,7 +99,7 @@ export const CountingView: React.FC<CountingViewProps> = ({
     e.preventDefault();
     setBusy(true);
     try {
-      const created = await onStartSession(newTitle, newNote);
+      const created = await onStartSession(newTitle, newNote, sessionBranchId);
       onSelectSession(created.id);
       setNewTitle('');
       setNewNote('');
@@ -135,7 +166,21 @@ export const CountingView: React.FC<CountingViewProps> = ({
           </span>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          {activeBranches.length > 0 && (
+            <select
+              value={sessionBranchId}
+              onChange={(e) => setSessionBranchId(e.target.value)}
+              aria-label="Target branch for counting"
+              className="min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0d1722] text-xs font-semibold"
+            >
+              {activeBranches.map((b) => (
+                <option key={b.id} value={b.id}>
+                  [{b.code}] {getBranchDisplayName(b, lang)}
+                </option>
+              ))}
+            </select>
+          )}
           <input
             value={newTitle}
             onChange={(e) => setNewTitle(e.target.value)}
@@ -175,7 +220,9 @@ export const CountingView: React.FC<CountingViewProps> = ({
                     : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-[#15232f] text-slate-600 dark:text-slate-300'
                 }`}
               >
-                {s.title} ·{' '}
+                {s.title}
+                {s.branchName ? ` [${s.branchName}]` : ''}
+                {' · '}
                 {s.status === 'draft'
                   ? lang === 'en'
                     ? 'Draft'

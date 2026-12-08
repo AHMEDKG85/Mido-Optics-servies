@@ -1,6 +1,7 @@
 import ExcelJS from 'exceljs';
-import { InvCategory, InvModel, InvMovement, InvVariant } from '../types';
+import { InvBranch, InvBranchStock, InvCategory, InvModel, InvMovement, InvVariant } from '../types';
 import { getMovementTypeLabel, getSourceLabel } from '../i18n';
+import { resolveVariantBranchQty, resolveVariantBranchThreshold } from './branches';
 import { normalizeSearchText, normalizeSku } from './search';
 import { sanitizeBarcodeValue } from './barcode';
 
@@ -293,6 +294,8 @@ export async function exportInventoryToExcel(params: {
   variants: InvVariant[];
   categories: InvCategory[];
   movements: InvMovement[];
+  branches?: InvBranch[];
+  branchStock?: InvBranchStock[];
 }): Promise<void> {
   const wb = new ExcelJS.Workbook();
   const catMap = new Map(params.categories.map((c) => [c.id, c]));
@@ -332,9 +335,52 @@ export async function exportInventoryToExcel(params: {
     });
   }
 
+  const activeBranches = (params.branches || [])
+    .filter((b) => b.status === 'active')
+    .sort((a, b) => a.sortOrder - b.sortOrder);
+  if (activeBranches.length > 0) {
+    const brSheet = wb.addWorksheet('Branch Stock Breakdown');
+    brSheet.columns = [
+      { header: 'Branch Code', key: 'branchCode', width: 14 },
+      { header: 'Branch Name', key: 'branchName', width: 22 },
+      { header: 'SKU', key: 'sku', width: 16 },
+      { header: 'Model Name', key: 'modelName', width: 24 },
+      { header: 'Color', key: 'colorName', width: 16 },
+      { header: 'Barcode', key: 'barcode', width: 18 },
+      { header: 'Branch Qty', key: 'qty', width: 12 },
+      { header: 'Low Threshold', key: 'threshold', width: 14 },
+    ];
+    brSheet.getRow(1).font = { bold: true };
+    for (const br of activeBranches) {
+      for (const v of params.variants.filter((item) => item.status === 'active')) {
+        const q = resolveVariantBranchQty({
+          variant: v,
+          branchId: br.id,
+          branchStock: params.branchStock || [],
+        });
+        const th = resolveVariantBranchThreshold({
+          variant: v,
+          branchId: br.id,
+          branchStock: params.branchStock || [],
+        });
+        brSheet.addRow({
+          branchCode: br.code,
+          branchName: `${br.nameAr} (${br.name})`,
+          sku: v.sku,
+          modelName: v.modelName,
+          colorName: v.colorName,
+          barcode: v.barcode,
+          qty: q,
+          threshold: th,
+        });
+      }
+    }
+  }
+
   const movSheet = wb.addWorksheet('Inventory Movements');
   movSheet.columns = [
     { header: 'Date', key: 'date', width: 22 },
+    { header: 'Branch', key: 'branch', width: 20 },
     { header: 'Type', key: 'type', width: 18 },
     { header: 'Model', key: 'modelName', width: 22 },
     { header: 'Color', key: 'colorName', width: 14 },
@@ -351,6 +397,7 @@ export async function exportInventoryToExcel(params: {
   for (const m of params.movements) {
     movSheet.addRow({
       date: new Date(m.createdAtMs).toISOString().replace('T', ' ').slice(0, 19),
+      branch: m.branchName || m.branchId || 'Main Branch',
       type: getMovementTypeLabel(m.type, 'en'),
       modelName: m.modelName,
       colorName: m.colorName,

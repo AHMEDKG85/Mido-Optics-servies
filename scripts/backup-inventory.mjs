@@ -13,6 +13,8 @@ const DATABASE_ID =
   process.env.MIDO_FIRESTORE_DATABASE_ID || 'ai-studio-2494effb-5355-46f6-bd99-9216ce4bfe73';
 
 const COLLECTIONS = [
+  'inv_branches',
+  'inv_branchStock',
   'inv_categories',
   'inv_models',
   'inv_variants',

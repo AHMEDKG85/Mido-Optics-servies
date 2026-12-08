@@ -1,5 +1,11 @@
 import { CustomerRecord, USAGE_TYPE_LABELS } from '../types/optics';
-import type { OrderStepKey } from '../types/tracking';
+import type { OrderStepKey } from '../tracking/types';
+
+export const LEGACY_PLACEHOLDER_TRACKING_PORTAL_URL =
+  'https://mido-optics-tracking.vercel.app';
+
+export const DEFAULT_SUGGESTED_TRACKING_PORTAL_URL =
+  'https://mido-optics-servies-czf492mtx-ahmed-b7cd.vercel.app';
 
 const ORDERED_STEP_KEYS: Array<Exclude<OrderStepKey, 'delivered'>> = [
   'received',
@@ -23,7 +29,7 @@ export interface TrackingSyncPayload {
     frameName: string;
     frameColor: { ar: string; en: string };
     lensType: { ar: string; en: string };
-    usageType: 'distance' | 'reading' | '';
+    usageType: 'distance' | 'reading' | 'distance_reading' | '';
     quantity: number;
     orderNote: { ar: string; en: string };
   };
@@ -32,6 +38,33 @@ export interface TrackingSyncPayload {
     completedAt: number | null;
   }>;
   pinHash: string;
+}
+
+export function sanitizeTrackingPortalUrl(raw: unknown): string {
+  const trimmed = String(raw ?? '').trim().slice(0, 200);
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    const isLocal =
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
+    if (parsed.protocol !== 'https:' && !isLocal) {
+      return '';
+    }
+    const cleanPath =
+      parsed.pathname === '/' ? '' : parsed.pathname.replace(/\/+$/, '');
+    return `${parsed.origin}${cleanPath}`;
+  } catch {
+    return '';
+  }
+}
+
+export function resolveEffectiveTrackingPortalUrl(raw: unknown): string {
+  const cleaned = sanitizeTrackingPortalUrl(raw);
+  if (!cleaned || cleaned === LEGACY_PLACEHOLDER_TRACKING_PORTAL_URL) {
+    return DEFAULT_SUGGESTED_TRACKING_PORTAL_URL;
+  }
+  return cleaned;
 }
 
 export function deriveTrackingCode(
@@ -97,6 +130,16 @@ export async function hashPinSha256Salted(pin: string): Promise<string> {
   return `sha256$${saltHex}$${hashHex}`;
 }
 
+export function buildStandaloneTrackingUrl(
+  portalBaseUrl: string,
+  trackingCode: string
+): string {
+  const cleanPortal = sanitizeTrackingPortalUrl(portalBaseUrl);
+  const cleanCode = trackingCode.trim().toUpperCase();
+  if (!cleanPortal) return '';
+  return `${cleanPortal}/?code=${encodeURIComponent(cleanCode)}`;
+}
+
 export function buildTrackingSyncPayload(params: {
   customer: CustomerRecord;
   shopName?: string;
@@ -124,11 +167,16 @@ export function buildTrackingSyncPayload(params: {
     : '';
 
   const usageType =
-    customer.usageType === 'distance' || customer.usageType === 'reading'
+    customer.usageType === 'distance' ||
+    customer.usageType === 'reading' ||
+    customer.usageType === 'distance_reading'
       ? customer.usageType
       : '';
   const category = usageType === 'reading' ? 'reading' : 'distance';
   const cleanShop = String(shopName || 'MIDO OPTICS').trim().slice(0, 80) || 'MIDO OPTICS';
+  const glassesCount = Array.isArray(customer.glassesItems) && customer.glassesItems.length > 0
+    ? customer.glassesItems.length
+    : 1;
 
   const timeline = ORDERED_STEP_KEYS.map((step, idx) => {
     const rawTs = Array.isArray(customer.hist) ? customer.hist[idx] : null;
@@ -145,6 +193,8 @@ export function buildTrackingSyncPayload(params: {
   const usageNoteEn =
     usageType === 'reading'
       ? 'Precision reading lens crafting & optical check'
+      : usageType === 'distance_reading'
+      ? 'Precision distance & reading optical crafting'
       : 'Precision optical edging and calibration';
 
   return {
@@ -177,7 +227,7 @@ export function buildTrackingSyncPayload(params: {
           'Precision Optical Lenses',
       },
       usageType,
-      quantity: 1,
+      quantity: Math.max(1, Math.min(20, glassesCount)),
       orderNote: {
         ar: usageNoteAr,
         en: usageNoteEn,

@@ -27,6 +27,7 @@ import {
   formatEgyptianWhatsAppPhone,
   resolveCustomerTrackingUrl,
 } from '../utils/optics';
+import { hasRxTupleValues } from '../utils/family';
 import { deriveTrackingCode, sanitizeTrackingPin } from '../utils/trackingSync';
 import {
   copyReceiptImageToClipboard,
@@ -76,6 +77,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
         pathname,
         customer,
         publicBaseUrl: settings.publicBaseUrl,
+        trackingPortalUrl: settings.trackingPortalUrl,
       })
     : '';
   const customerTrackingCode = customer ? deriveTrackingCode(customer) : '';
@@ -381,14 +383,25 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                         </span>
                       </div>
                     )}
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-slate-500">الشمبر:</span>
-                      <span className="font-semibold text-left">{customer.frame || '—'}</span>
-                    </div>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-slate-500">العدسات:</span>
-                      <span className="font-semibold text-left">{customer.lens || '—'}</span>
-                    </div>
+                    {Array.isArray(customer.glassesItems) && customer.glassesItems.length > 1 ? (
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-slate-500">عدد النظارات:</span>
+                        <span className="font-bold text-slate-900">
+                          {customer.glassesItems.length} نظارات
+                        </span>
+                      </div>
+                    ) : (
+                      <>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-slate-500">الشمبر:</span>
+                          <span className="font-semibold text-left">{customer.frame || '—'}</span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-slate-500">العدسات:</span>
+                          <span className="font-semibold text-left">{customer.lens || '—'}</span>
+                        </div>
+                      </>
+                    )}
                   </>
                 )
               )}
@@ -407,51 +420,213 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
               </div>
             </div>
 
-            {/* Compact Prescription Table (Customer Orders only) */}
+            {/* Compact Prescription Table(s) (Customer Orders only) */}
             {customer && (
-              <div className="pb-2.5 border-b border-dashed border-slate-400 space-y-1.5">
-                <div className="text-center font-bold text-[11px] text-slate-700">
-                  مقاسات النظر
-                </div>
-                <table
-                  className="w-full text-center text-[11px] font-mono-num border border-slate-300"
-                  dir="ltr"
-                >
-                  <thead className="bg-slate-100 text-slate-800 border-b border-slate-300">
-                    <tr>
-                      <th className="py-1 px-1.5">EYE</th>
-                      <th className="py-1 px-1.5">SPH</th>
-                      <th className="py-1 px-1.5">CYL</th>
-                      <th className="py-1 px-1.5">AXIS</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-200">
-                    <tr>
-                      <td className="py-1 px-1.5 font-bold">R</td>
-                      {customer.r.map((val, idx) => (
-                        <td key={idx} className="py-1 px-1.5">
-                          {val}
-                        </td>
-                      ))}
-                    </tr>
-                    <tr>
-                      <td className="py-1 px-1.5 font-bold">L</td>
-                      {customer.l.map((val, idx) => (
-                        <td key={idx} className="py-1 px-1.5">
-                          {val}
-                        </td>
-                      ))}
-                    </tr>
-                  </tbody>
-                </table>
-                {(customer.add || customer.ipd) && (
-                  <div
-                    className="text-center font-mono-num text-[11px] font-bold text-slate-800 flex items-center justify-center gap-3"
-                    dir="ltr"
-                  >
-                    {customer.add && <span>ADD (L): {customer.add}</span>}
-                    {customer.ipd && <span>IPD: {customer.ipd}</span>}
-                  </div>
+              <div className="pb-2.5 border-b border-dashed border-slate-400 space-y-2.5">
+                {Array.isArray(customer.glassesItems) && customer.glassesItems.length > 0 ? (
+                  customer.glassesItems.map((item, itemIdx) => {
+                    const showReading =
+                      item.usageType === 'distance_reading' ||
+                      hasRxTupleValues(item.readingR) ||
+                      hasRxTupleValues(item.readingL);
+                    const itemTotal = (item.framePrice || 0) + (item.lensPrice || 0);
+                    return (
+                      <div
+                        key={item.id || itemIdx}
+                        className="rounded-lg border border-slate-300 p-2 space-y-1.5"
+                      >
+                        <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-slate-900">
+                          <span>
+                            {customer.glassesItems!.length > 1
+                              ? `نظارة ${itemIdx + 1}`
+                              : 'تفاصيل النظارة'}
+                            {item.usageType ? ` · ${USAGE_TYPE_LABELS[item.usageType]}` : ''}
+                          </span>
+                          {itemTotal > 0 && (
+                            <span className="tabular-nums">{itemTotal} ج</span>
+                          )}
+                        </div>
+                        {(item.frame || item.lens) && (
+                          <div className="text-[10px] text-slate-700">
+                            {[item.frame, item.lens].filter(Boolean).join(' · ')}
+                          </div>
+                        )}
+                        <div className="text-center font-bold text-[10px] text-slate-700">
+                          {showReading ? 'مقاس المسافات (Distance)' : 'مقاسات النظر'}
+                        </div>
+                        <table
+                          className="w-full text-center text-[11px] font-mono-num border border-slate-300"
+                          dir="ltr"
+                        >
+                          <thead className="bg-slate-100 text-slate-800 border-b border-slate-300">
+                            <tr>
+                              <th className="py-1 px-1.5">EYE</th>
+                              <th className="py-1 px-1.5">SPH</th>
+                              <th className="py-1 px-1.5">CYL</th>
+                              <th className="py-1 px-1.5">AXIS</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-200">
+                            <tr>
+                              <td className="py-1 px-1.5 font-bold">R</td>
+                              {item.r.map((val, idx) => (
+                                <td key={idx} className="py-1 px-1.5">
+                                  {val}
+                                </td>
+                              ))}
+                            </tr>
+                            <tr>
+                              <td className="py-1 px-1.5 font-bold">L</td>
+                              {item.l.map((val, idx) => (
+                                <td key={idx} className="py-1 px-1.5">
+                                  {val}
+                                </td>
+                              ))}
+                            </tr>
+                          </tbody>
+                        </table>
+
+                        {showReading && (
+                          <>
+                            <div className="text-center font-bold text-[10px] text-slate-800 pt-0.5">
+                              مقاس القراءة (Reading)
+                            </div>
+                            <table
+                              className="w-full text-center text-[11px] font-mono-num border border-slate-300"
+                              dir="ltr"
+                            >
+                              <thead className="bg-slate-100 text-slate-800 border-b border-slate-300">
+                                <tr>
+                                  <th className="py-1 px-1.5">EYE</th>
+                                  <th className="py-1 px-1.5">SPH</th>
+                                  <th className="py-1 px-1.5">CYL</th>
+                                  <th className="py-1 px-1.5">AXIS</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-slate-200">
+                                <tr>
+                                  <td className="py-1 px-1.5 font-bold">R</td>
+                                  {(item.readingR || ['-', '-', '-']).map((val, idx) => (
+                                    <td key={idx} className="py-1 px-1.5">
+                                      {val}
+                                    </td>
+                                  ))}
+                                </tr>
+                                <tr>
+                                  <td className="py-1 px-1.5 font-bold">L</td>
+                                  {(item.readingL || ['-', '-', '-']).map((val, idx) => (
+                                    <td key={idx} className="py-1 px-1.5">
+                                      {val}
+                                    </td>
+                                  ))}
+                                </tr>
+                              </tbody>
+                            </table>
+                          </>
+                        )}
+
+                        {(item.add || item.ipd) && (
+                          <div
+                            className="text-center font-mono-num text-[10px] font-bold text-slate-800 flex items-center justify-center gap-3"
+                            dir="ltr"
+                          >
+                            {item.add && <span>ADD: {item.add}</span>}
+                            {item.ipd && <span>IPD: {item.ipd}</span>}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })
+                ) : (
+                  <>
+                    <div className="text-center font-bold text-[11px] text-slate-700">
+                      {customer.usageType === 'distance_reading' ||
+                      hasRxTupleValues(customer.readingR) ||
+                      hasRxTupleValues(customer.readingL)
+                        ? 'مقاس المسافات (Distance)'
+                        : 'مقاسات النظر'}
+                    </div>
+                    <table
+                      className="w-full text-center text-[11px] font-mono-num border border-slate-300"
+                      dir="ltr"
+                    >
+                      <thead className="bg-slate-100 text-slate-800 border-b border-slate-300">
+                        <tr>
+                          <th className="py-1 px-1.5">EYE</th>
+                          <th className="py-1 px-1.5">SPH</th>
+                          <th className="py-1 px-1.5">CYL</th>
+                          <th className="py-1 px-1.5">AXIS</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200">
+                        <tr>
+                          <td className="py-1 px-1.5 font-bold">R</td>
+                          {customer.r.map((val, idx) => (
+                            <td key={idx} className="py-1 px-1.5">
+                              {val}
+                            </td>
+                          ))}
+                        </tr>
+                        <tr>
+                          <td className="py-1 px-1.5 font-bold">L</td>
+                          {customer.l.map((val, idx) => (
+                            <td key={idx} className="py-1 px-1.5">
+                              {val}
+                            </td>
+                          ))}
+                        </tr>
+                      </tbody>
+                    </table>
+                    {(customer.usageType === 'distance_reading' ||
+                      hasRxTupleValues(customer.readingR) ||
+                      hasRxTupleValues(customer.readingL)) && (
+                      <>
+                        <div className="text-center font-bold text-[11px] text-slate-700 pt-1">
+                          مقاس القراءة (Reading)
+                        </div>
+                        <table
+                          className="w-full text-center text-[11px] font-mono-num border border-slate-300"
+                          dir="ltr"
+                        >
+                          <thead className="bg-slate-100 text-slate-800 border-b border-slate-300">
+                            <tr>
+                              <th className="py-1 px-1.5">EYE</th>
+                              <th className="py-1 px-1.5">SPH</th>
+                              <th className="py-1 px-1.5">CYL</th>
+                              <th className="py-1 px-1.5">AXIS</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-200">
+                            <tr>
+                              <td className="py-1 px-1.5 font-bold">R</td>
+                              {(customer.readingR || ['-', '-', '-']).map((val, idx) => (
+                                <td key={idx} className="py-1 px-1.5">
+                                  {val}
+                                </td>
+                              ))}
+                            </tr>
+                            <tr>
+                              <td className="py-1 px-1.5 font-bold">L</td>
+                              {(customer.readingL || ['-', '-', '-']).map((val, idx) => (
+                                <td key={idx} className="py-1 px-1.5">
+                                  {val}
+                                </td>
+                              ))}
+                            </tr>
+                          </tbody>
+                        </table>
+                      </>
+                    )}
+                    {(customer.add || customer.ipd) && (
+                      <div
+                        className="text-center font-mono-num text-[11px] font-bold text-slate-800 flex items-center justify-center gap-3"
+                        dir="ltr"
+                      >
+                        {customer.add && <span>ADD (L): {customer.add}</span>}
+                        {customer.ipd && <span>IPD: {customer.ipd}</span>}
+                      </div>
+                    )}
+                  </>
                 )}
               </div>
             )}

@@ -13,6 +13,7 @@ import { db } from '../lib/firebase';
 import {
   CustomerRecord,
   EyeTuple,
+  InvoiceGlassesItem,
   ORDER_STAGES,
   OrderFeedbackInput,
   OrderFeedbackRecord,
@@ -25,12 +26,16 @@ import {
   calculateRemaining,
   formatArabicDateTime,
   formatArabicPickupDate,
+  normalizeGlassesItems,
   normalizeOrderFeedbackRecord,
+  normalizeUsageType,
   sanitizeFeedbackRating,
   sanitizeId,
+  sanitizeOptionalEyeTuple,
   sanitizePickupDate,
   sanitizeToken,
 } from '../utils/optics';
+import { hasRxTupleValues } from '../utils/family';
 
 interface TrackDisplayData {
   mode: 'customer' | 'repair';
@@ -46,6 +51,9 @@ interface TrackDisplayData {
   photo: string;
   r: EyeTuple;
   l: EyeTuple;
+  readingR: EyeTuple | null;
+  readingL: EyeTuple | null;
+  glassesItems: InvoiceGlassesItem[];
   add: string;
   ipd: string;
   usageType: UsageType;
@@ -141,6 +149,11 @@ export const CustomerTrackView: React.FC<CustomerTrackViewProps> = ({
         photo: localCustomer.photo,
         r: localCustomer.r,
         l: localCustomer.l,
+        readingR: localCustomer.readingR ?? null,
+        readingL: localCustomer.readingL ?? null,
+        glassesItems: Array.isArray(localCustomer.glassesItems)
+          ? localCustomer.glassesItems
+          : [],
         add: localCustomer.add || '',
         ipd: localCustomer.ipd || '',
         usageType: localCustomer.usageType || '',
@@ -165,6 +178,9 @@ export const CustomerTrackView: React.FC<CustomerTrackViewProps> = ({
         photo: '',
         r: ['-', '-', '-'],
         l: ['-', '-', '-'],
+        readingR: null,
+        readingL: null,
+        glassesItems: [],
         add: '',
         ipd: '',
         usageType: '',
@@ -206,6 +222,9 @@ export const CustomerTrackView: React.FC<CustomerTrackViewProps> = ({
           photo: '',
           r: ['-', '-', '-'],
           l: ['-', '-', '-'],
+          readingR: null,
+          readingL: null,
+          glassesItems: [],
           add: '',
           ipd: '',
           usageType: '',
@@ -223,7 +242,8 @@ export const CustomerTrackView: React.FC<CustomerTrackViewProps> = ({
           customerId: typeof d.customerId === 'string' ? d.customerId : localCustomer?.id,
           customerName: String(d.n || localCustomer?.name || ''),
         });
-        const rawUsage = d.usageType === 'distance' || d.usageType === 'reading' ? d.usageType : '';
+        const rawUsage = normalizeUsageType(d.usageType);
+        const parsedGlasses = normalizeGlassesItems(d.glassesItems);
         setData({
           mode: 'customer',
           shopName: String(d.shopName || 'Mido Optics'),
@@ -248,6 +268,14 @@ export const CustomerTrackView: React.FC<CustomerTrackViewProps> = ({
           l: Array.isArray(d.l)
             ? ([d.l[0] || '-', d.l[1] || '-', d.l[2] || '-'] as EyeTuple)
             : ['-', '-', '-'],
+          readingR:
+            sanitizeOptionalEyeTuple(d.readingR) || localCustomer?.readingR || null,
+          readingL:
+            sanitizeOptionalEyeTuple(d.readingL) || localCustomer?.readingL || null,
+          glassesItems:
+            parsedGlasses.length > 0
+              ? parsedGlasses
+              : localCustomer?.glassesItems || [],
           add: String(d.add ?? localCustomer?.add ?? ''),
           ipd: String(d.ipd ?? localCustomer?.ipd ?? ''),
           usageType: rawUsage || localCustomer?.usageType || '',
@@ -558,56 +586,192 @@ export const CustomerTrackView: React.FC<CustomerTrackViewProps> = ({
             )}
 
             {!isRepairView && (
-              <div className="rounded-2xl border border-slate-200 dark:border-slate-700 overflow-hidden">
-                <table className="w-full text-center text-xs font-mono-num" dir="ltr">
-                  <thead className="bg-[#e3f2fb] dark:bg-[#1b3042] text-[#8f6c1e] dark:text-[#e8cf8b]">
-                    <tr>
-                      <th className="py-2 px-2"></th>
-                      <th className="py-2 px-2">SPH</th>
-                      <th className="py-2 px-2">CYL</th>
-                      <th className="py-2 px-2">AXIS</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                    <tr>
-                      <td className="py-2 px-2 font-bold">R</td>
-                      {data.r.map((val, idx) => (
-                        <td key={idx} className="py-2 px-2">
-                          {val}
-                        </td>
-                      ))}
-                    </tr>
-                    <tr>
-                      <td className="py-2 px-2 font-bold">L</td>
-                      {data.l.map((val, idx) => (
-                        <td key={idx} className="py-2 px-2">
-                          {val}
-                        </td>
-                      ))}
-                    </tr>
-                    {data.add && (
-                      <tr className="bg-[#f3f9fd]/70 dark:bg-[#1b3042]/40">
-                        <td className="py-1.5 px-2 font-bold text-[#8f6c1e] dark:text-[#e8cf8b]">
-                          ADD
-                        </td>
-                        <td colSpan={3} className="py-1.5 px-2 font-bold">
-                          {data.add}
-                        </td>
+              data.glassesItems && data.glassesItems.length > 0 ? (
+                <div className="space-y-3">
+                  {data.glassesItems.map((item, itemIdx) => {
+                    const showReading =
+                      item.usageType === 'distance_reading' ||
+                      hasRxTupleValues(item.readingR) ||
+                      hasRxTupleValues(item.readingL);
+                    return (
+                      <div
+                        key={item.id || itemIdx}
+                        className="rounded-2xl border border-slate-200 dark:border-slate-700 overflow-hidden"
+                      >
+                        <div className="bg-[#f3f9fd] dark:bg-[#1b3042]/70 px-3 py-1.5 border-b border-slate-200 dark:border-slate-700 flex items-center justify-between text-xs">
+                          <span className="font-bold text-slate-800 dark:text-slate-100">
+                            {data.glassesItems.length > 1 ? `نظارة ${itemIdx + 1}` : 'المقاسات'}
+                            {item.frame || item.lens
+                              ? ` · ${[item.frame, item.lens].filter(Boolean).join(' · ')}`
+                              : ''}
+                          </span>
+                          {item.usageType && (
+                            <span className="font-bold text-[#8f6c1e] dark:text-[#e8cf8b]">
+                              {USAGE_TYPE_LABELS[item.usageType]}
+                            </span>
+                          )}
+                        </div>
+                        {showReading && (
+                          <div className="bg-[#f3f9fd]/50 dark:bg-[#1b3042]/40 px-3 py-1 text-[11px] font-bold text-[#8f6c1e] dark:text-[#e8cf8b] border-b border-slate-200 dark:border-slate-700 text-right">
+                            مقاس المسافات (Distance)
+                          </div>
+                        )}
+                        <table className="w-full text-center text-xs font-mono-num" dir="ltr">
+                          <thead className="bg-[#e3f2fb] dark:bg-[#1b3042] text-[#8f6c1e] dark:text-[#e8cf8b]">
+                            <tr>
+                              <th className="py-2 px-2"></th>
+                              <th className="py-2 px-2">SPH</th>
+                              <th className="py-2 px-2">CYL</th>
+                              <th className="py-2 px-2">AXIS</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                            <tr>
+                              <td className="py-2 px-2 font-bold">R</td>
+                              {item.r.map((val, idx) => (
+                                <td key={idx} className="py-2 px-2">
+                                  {val}
+                                </td>
+                              ))}
+                            </tr>
+                            <tr>
+                              <td className="py-2 px-2 font-bold">L</td>
+                              {item.l.map((val, idx) => (
+                                <td key={idx} className="py-2 px-2">
+                                  {val}
+                                </td>
+                              ))}
+                            </tr>
+                          </tbody>
+                        </table>
+                        {showReading && (
+                          <>
+                            <div className="bg-sky-50 dark:bg-sky-950/30 px-3 py-1 text-[11px] font-bold text-sky-800 dark:text-sky-300 border-y border-slate-200 dark:border-slate-700 text-right">
+                              مقاس القراءة (Reading)
+                            </div>
+                            <table className="w-full text-center text-xs font-mono-num" dir="ltr">
+                              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                                <tr>
+                                  <td className="py-2 px-2 font-bold text-sky-700 dark:text-sky-300">R</td>
+                                  {(item.readingR || ['-', '-', '-']).map((val, idx) => (
+                                    <td key={idx} className="py-2 px-2">
+                                      {val}
+                                    </td>
+                                  ))}
+                                </tr>
+                                <tr>
+                                  <td className="py-2 px-2 font-bold text-sky-700 dark:text-sky-300">L</td>
+                                  {(item.readingL || ['-', '-', '-']).map((val, idx) => (
+                                    <td key={idx} className="py-2 px-2">
+                                      {val}
+                                    </td>
+                                  ))}
+                                </tr>
+                              </tbody>
+                            </table>
+                          </>
+                        )}
+                        {(item.add || item.ipd) && (
+                          <div
+                            className="bg-[#f3f9fd]/70 dark:bg-[#1b3042]/40 px-3 py-1.5 border-t border-slate-200 dark:border-slate-700 flex items-center justify-center gap-4 text-xs font-mono-num font-bold text-[#8f6c1e] dark:text-[#e8cf8b]"
+                            dir="ltr"
+                          >
+                            {item.add && <span>ADD: {item.add}</span>}
+                            {item.ipd && <span>IPD: {item.ipd}</span>}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="rounded-2xl border border-slate-200 dark:border-slate-700 overflow-hidden">
+                  {(data.usageType === 'distance_reading' ||
+                    hasRxTupleValues(data.readingR) ||
+                    hasRxTupleValues(data.readingL)) && (
+                    <div className="bg-[#f3f9fd]/50 dark:bg-[#1b3042]/40 px-3 py-1 text-[11px] font-bold text-[#8f6c1e] dark:text-[#e8cf8b] border-b border-slate-200 dark:border-slate-700 text-right">
+                      مقاس المسافات (Distance)
+                    </div>
+                  )}
+                  <table className="w-full text-center text-xs font-mono-num" dir="ltr">
+                    <thead className="bg-[#e3f2fb] dark:bg-[#1b3042] text-[#8f6c1e] dark:text-[#e8cf8b]">
+                      <tr>
+                        <th className="py-2 px-2"></th>
+                        <th className="py-2 px-2">SPH</th>
+                        <th className="py-2 px-2">CYL</th>
+                        <th className="py-2 px-2">AXIS</th>
                       </tr>
-                    )}
-                    {data.ipd && (
-                      <tr className="bg-[#f3f9fd]/70 dark:bg-[#1b3042]/40">
-                        <td className="py-1.5 px-2 font-bold text-[#8f6c1e] dark:text-[#e8cf8b]">
-                          IPD
-                        </td>
-                        <td colSpan={3} className="py-1.5 px-2 font-bold">
-                          {data.ipd}
-                        </td>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                      <tr>
+                        <td className="py-2 px-2 font-bold">R</td>
+                        {data.r.map((val, idx) => (
+                          <td key={idx} className="py-2 px-2">
+                            {val}
+                          </td>
+                        ))}
                       </tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
+                      <tr>
+                        <td className="py-2 px-2 font-bold">L</td>
+                        {data.l.map((val, idx) => (
+                          <td key={idx} className="py-2 px-2">
+                            {val}
+                          </td>
+                        ))}
+                      </tr>
+                      {data.add && (
+                        <tr className="bg-[#f3f9fd]/70 dark:bg-[#1b3042]/40">
+                          <td className="py-1.5 px-2 font-bold text-[#8f6c1e] dark:text-[#e8cf8b]">
+                            ADD
+                          </td>
+                          <td colSpan={3} className="py-1.5 px-2 font-bold">
+                            {data.add}
+                          </td>
+                        </tr>
+                      )}
+                      {data.ipd && (
+                        <tr className="bg-[#f3f9fd]/70 dark:bg-[#1b3042]/40">
+                          <td className="py-1.5 px-2 font-bold text-[#8f6c1e] dark:text-[#e8cf8b]">
+                            IPD
+                          </td>
+                          <td colSpan={3} className="py-1.5 px-2 font-bold">
+                            {data.ipd}
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                  {(data.usageType === 'distance_reading' ||
+                    hasRxTupleValues(data.readingR) ||
+                    hasRxTupleValues(data.readingL)) && (
+                    <>
+                      <div className="bg-sky-50 dark:bg-sky-950/30 px-3 py-1 text-[11px] font-bold text-sky-800 dark:text-sky-300 border-y border-slate-200 dark:border-slate-700 text-right">
+                        مقاس القراءة (Reading)
+                      </div>
+                      <table className="w-full text-center text-xs font-mono-num" dir="ltr">
+                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                          <tr>
+                            <td className="py-2 px-2 font-bold text-sky-700 dark:text-sky-300">R</td>
+                            {(data.readingR || ['-', '-', '-']).map((val, idx) => (
+                              <td key={idx} className="py-2 px-2">
+                                {val}
+                              </td>
+                            ))}
+                          </tr>
+                          <tr>
+                            <td className="py-2 px-2 font-bold text-sky-700 dark:text-sky-300">L</td>
+                            {(data.readingL || ['-', '-', '-']).map((val, idx) => (
+                              <td key={idx} className="py-2 px-2">
+                                {val}
+                              </td>
+                            ))}
+                          </tr>
+                        </tbody>
+                      </table>
+                    </>
+                  )}
+                </div>
+              )
             )}
 
             <div className="space-y-2 text-right">

@@ -2,9 +2,12 @@ import React, { useEffect, useState } from 'react';
 import { Check, Glasses, Plus, Trash2, Upload, X } from 'lucide-react';
 import { compressFramePhotoFile } from '../../utils/image';
 import { getInvDict } from '../i18n';
+import { getBranchDisplayName } from '../lib/branches';
 import {
   CreateModelWithVariantsInput,
   CreateVariantInput,
+  DEFAULT_MAIN_BRANCH_ID,
+  InvBranch,
   InvCategory,
   InvLanguage,
   InvModel,
@@ -26,6 +29,8 @@ interface ProductFormModalProps {
   isOpen: boolean;
   lang: InvLanguage;
   categories: InvCategory[];
+  branches?: InvBranch[];
+  defaultBranchId?: string;
   defaultThreshold: number;
   editingModel: InvModel | null;
   editingModelImageUrl?: string;
@@ -43,6 +48,8 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   isOpen,
   lang,
   categories,
+  branches = [],
+  defaultBranchId,
   defaultThreshold,
   editingModel,
   editingModelImageUrl,
@@ -54,12 +61,18 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
 }) => {
   const dict = getInvDict(lang);
   const activeCategories = categories.filter((c) => c.status === 'active');
+  const activeBranches = branches
+    .filter((b) => b.status === 'active')
+    .sort((a, b) => a.sortOrder - b.sortOrder);
 
   const [sku, setSku] = useState('');
   const [name, setName] = useState('');
   const [brand, setBrand] = useState('');
   const [categoryId, setCategoryId] = useState('');
+  const [branchId, setBranchId] = useState('');
   const [size, setSize] = useState('');
+  const [notes, setNotes] = useState('');
+  const [attributesText, setAttributesText] = useState('');
   const [imageDataUrl, setImageDataUrl] = useState<string>('');
   const [removeModelImage, setRemoveModelImage] = useState(false);
 
@@ -75,6 +88,8 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       setBrand(editingModel.brand);
       setCategoryId(editingModel.categoryId);
       setSize(editingModel.size);
+      setNotes(editingModel.notes);
+      setAttributesText(editingModel.attributesText || '');
       setImageDataUrl(editingModelImageUrl || '');
       setVariants([]);
       return;
@@ -88,7 +103,10 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
         ? preselectedCategoryId
         : activeCategories[0]?.id || ''
     );
+    setBranchId(defaultBranchId || activeBranches[0]?.id || DEFAULT_MAIN_BRANCH_ID);
     setSize('');
+    setNotes('');
+    setAttributesText('');
     setImageDataUrl('');
     setVariants([
       {
@@ -102,6 +120,16 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       },
     ]);
   }, [isOpen, editingModel, editingModelImageUrl, preselectedCategoryId, defaultThreshold]);
+
+  useEffect(() => {
+    if (!isOpen || editingModel) return;
+    if (!categoryId && activeCategories[0]?.id) {
+      setCategoryId(activeCategories[0].id);
+    }
+    if (!branchId && (defaultBranchId || activeBranches[0]?.id)) {
+      setBranchId(defaultBranchId || activeBranches[0]?.id || DEFAULT_MAIN_BRANCH_ID);
+    }
+  }, [isOpen, editingModel, categoryId, branchId, activeCategories, activeBranches, defaultBranchId]);
 
   if (!isOpen) return null;
 
@@ -181,8 +209,8 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
           brand: brand.trim(),
           categoryId,
           size: size.trim(),
-          notes: editingModel.notes || '',
-          attributesText: editingModel.attributesText || '',
+          notes: notes.trim(),
+          attributesText: attributesText.trim(),
           imageDataUrl: removeModelImage
             ? null
             : imageDataUrl.startsWith('data:')
@@ -215,20 +243,34 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
         return;
       }
 
+      const targetBranch = activeBranches.find((b) => b.id === branchId);
       await onCreate({
         sku: sku.trim(),
         name: name.trim(),
         brand: brand.trim(),
         categoryId,
         size: size.trim(),
-        notes: '',
-        attributesText: '',
+        notes: notes.trim(),
+        attributesText: attributesText.trim(),
         imageDataUrl: imageDataUrl || undefined,
+        branchId: targetBranch?.id || branchId || DEFAULT_MAIN_BRANCH_ID,
+        branchName: targetBranch ? getBranchDisplayName(targetBranch, lang) : undefined,
         variants: parsedVariants,
       });
       onClose();
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Error');
+      let displayMsg = err instanceof Error ? err.message : 'Error';
+      if (displayMsg.startsWith('{')) {
+        try {
+          const parsed = JSON.parse(displayMsg) as { error?: string; operationType?: string; path?: string };
+          if (parsed.error) {
+            displayMsg = `${parsed.error} (${parsed.operationType || 'write'} · ${parsed.path || 'firestore'})`;
+          }
+        } catch {
+          // keep original message
+        }
+      }
+      onToast(displayMsg);
     } finally {
       setSaving(false);
     }
@@ -315,6 +357,25 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
               </select>
             </div>
 
+            {!editingModel && activeBranches.length > 0 && (
+              <div>
+                <label className="text-xs font-semibold text-slate-600 dark:text-slate-300 block mb-1">
+                  {lang === 'en' ? 'Initial Stock Branch' : 'فرع الرصيد الافتتاحي'}
+                </label>
+                <select
+                  value={branchId}
+                  onChange={(e) => setBranchId(e.target.value)}
+                  className="w-full min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0d1722] text-sm focus:outline-none focus:border-[#c9a24b]"
+                >
+                  {activeBranches.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      [{b.code}] {getBranchDisplayName(b, lang)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
             <div>
               <label className="text-xs font-semibold text-slate-600 dark:text-slate-300 block mb-1">
                 {dict.fields.brand}
@@ -337,6 +398,29 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                 onChange={(e) => setSize(e.target.value)}
                 placeholder="52-18-140"
                 className="w-full min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0d1722] text-sm font-mono-num focus:outline-none focus:border-[#c9a24b]"
+              />
+            </div>
+
+            <div>
+              <label className="text-xs font-semibold text-slate-600 dark:text-slate-300 block mb-1">
+                {dict.fields.attributes}
+              </label>
+              <input
+                value={attributesText}
+                onChange={(e) => setAttributesText(e.target.value)}
+                placeholder={lang === 'en' ? 'Polarized / Spring hinge' : 'مستقطب / مفصلات مرنة'}
+                className="w-full min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0d1722] text-sm focus:outline-none focus:border-[#c9a24b]"
+              />
+            </div>
+
+            <div className="sm:col-span-2">
+              <label className="text-xs font-semibold text-slate-600 dark:text-slate-300 block mb-1">
+                {dict.fields.notes}
+              </label>
+              <input
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+                className="w-full min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0d1722] text-sm focus:outline-none focus:border-[#c9a24b]"
               />
             </div>
 

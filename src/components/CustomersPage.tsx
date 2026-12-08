@@ -11,8 +11,16 @@ import {
   Send,
   Trash2,
   Upload,
+  Users,
 } from 'lucide-react';
-import { CustomerRecord, ORDER_STAGES, USAGE_TYPE_LABELS } from '../types/optics';
+import {
+  CustomerProfile,
+  CustomerRecord,
+  FamilyGroup,
+  FamilyRelationship,
+  ORDER_STAGES,
+  USAGE_TYPE_LABELS,
+} from '../types/optics';
 import { InvSaleLink } from '../inventory/types';
 import {
   calculateRemaining,
@@ -21,10 +29,18 @@ import {
   formatArabicPickupDate,
   isBirthdayToday,
 } from '../utils/optics';
+import {
+  formatFamilyRelationshipLabel,
+  hasRxTupleValues,
+  normalizeFamilyRelationship,
+  resolveInvoiceProfileId,
+} from '../utils/family';
 import { deriveTrackingCode, sanitizeTrackingPin } from '../utils/trackingSync';
 
 interface CustomersPageProps {
   customers: CustomerRecord[];
+  customerProfiles?: CustomerProfile[];
+  families?: FamilyGroup[];
   saleLinksByCustomerId?: Map<string, InvSaleLink>;
   onAddCustomer: () => void;
   onEditCustomer: (customer: CustomerRecord) => void;
@@ -33,6 +49,11 @@ interface CustomersPageProps {
   onChangeStage: (customerId: string, nextStage: number) => void;
   onOpenOrder: (customer: CustomerRecord) => void;
   onOpenInvoice: (customer: CustomerRecord) => void;
+  onOpenCustomerProfile?: (
+    profileId: string,
+    initialTab?: 'info' | 'invoices' | 'family' | 'family-history'
+  ) => void;
+  onOpenFamiliesHub?: () => void;
   onImportCustomers: (rawList: unknown[]) => number;
   onLoadSampleData: () => number;
   onToast: (msg: string) => void;
@@ -40,6 +61,8 @@ interface CustomersPageProps {
 
 export const CustomersPage: React.FC<CustomersPageProps> = ({
   customers,
+  customerProfiles = [],
+  families = [],
   saleLinksByCustomerId,
   onAddCustomer,
   onEditCustomer,
@@ -48,6 +71,8 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({
   onChangeStage,
   onOpenOrder,
   onOpenInvoice,
+  onOpenCustomerProfile,
+  onOpenFamiliesHub,
   onImportCustomers,
   onLoadSampleData,
   onToast,
@@ -64,14 +89,33 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({
     return () => window.clearTimeout(timer);
   }, [armedDeleteId]);
 
+  const profileById = new Map(customerProfiles.map((p) => [p.id, p]));
+  const familyById = new Map(families.map((f) => [f.id, f]));
+
+  const resolveCustomerFamilyMeta = (c: CustomerRecord) => {
+    const profileId = resolveInvoiceProfileId(c);
+    const prof = profileById.get(profileId);
+    const familyId = c.familyId || prof?.familyId || '';
+    const family = familyId ? familyById.get(familyId) : undefined;
+    const role: FamilyRelationship | '' = normalizeFamilyRelationship(
+      c.familyRole ||
+        family?.members.find((m) => m.customerId === profileId)?.role ||
+        prof?.familyRole
+    );
+    return { profileId, family, role };
+  };
+
   const trimmed = query.trim().toLowerCase();
-  const filtered = customers.filter(
-    (c) =>
-      !trimmed ||
+  const filtered = customers.filter((c) => {
+    if (!trimmed) return true;
+    const { family } = resolveCustomerFamilyMeta(c);
+    return (
       c.name.toLowerCase().includes(trimmed) ||
       c.phone.toLowerCase().includes(trimmed) ||
-      c.frame.toLowerCase().includes(trimmed)
-  );
+      c.frame.toLowerCase().includes(trimmed) ||
+      (family ? family.name.toLowerCase().includes(trimmed) : false)
+    );
+  });
 
   const handleExport = () => {
     const blob = new Blob([JSON.stringify(customers, null, 2)], {
@@ -140,6 +184,22 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
+          {onOpenFamiliesHub && (
+            <button
+              type="button"
+              onClick={onOpenFamiliesHub}
+              className="min-h-[44px] px-3.5 py-2 rounded-xl bg-[#f3f9fd] dark:bg-[#1b3042] border border-[#c9a24b]/60 text-[#8f6c1e] dark:text-[#e8cf8b] hover:border-[#c9a24b] text-sm font-bold inline-flex items-center gap-1.5 shadow-xs transition-all active:scale-[0.98] cursor-pointer whitespace-nowrap"
+            >
+              <Users className="w-4 h-4 text-[#c9a24b]" />
+              <span>العائلات والملفات</span>
+              {families.length > 0 && (
+                <span className="px-1.5 py-0.5 rounded-md bg-[#c9a24b] text-white text-[10px] font-extrabold tabular-nums">
+                  {families.length}
+                </span>
+              )}
+            </button>
+          )}
+
           <button
             type="button"
             onClick={handleExport}
@@ -225,6 +285,12 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({
                 {filtered.map((c) => {
                   const rest = calculateRemaining(c.total, c.paid);
                   const isArmed = armedDeleteId === c.id;
+                  const { profileId, family, role } = resolveCustomerFamilyMeta(c);
+                  const hasReadingRx =
+                    hasRxTupleValues(c.readingR) || hasRxTupleValues(c.readingL);
+                  const glassesCount = Array.isArray(c.glassesItems)
+                    ? c.glassesItems.length
+                    : 0;
                   return (
                     <tr
                       key={c.id}
@@ -245,9 +311,22 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({
                           ) : null}
                           <div>
                             <span className="max-w-[140px] truncate block">{c.name}</span>
+                            {family && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenCustomerProfile?.(profileId, 'family')}
+                                className="mt-0.5 inline-flex items-center gap-1 text-[10px] font-bold text-[#8f6c1e] dark:text-[#e8cf8b] bg-[#f3f9fd] dark:bg-[#1b3042] px-1.5 py-0.5 rounded-md border border-[#c9a24b]/40 hover:border-[#c9a24b] cursor-pointer"
+                              >
+                                <Users className="w-3 h-3 shrink-0" />
+                                <span className="truncate max-w-[125px]">
+                                  {family.name}
+                                  {role ? ` · ${formatFamilyRelationshipLabel(role)}` : ''}
+                                </span>
+                              </button>
+                            )}
                             <span
                               dir="ltr"
-                              className="inline-block font-mono-num text-[10px] font-bold text-[#8f6c1e] dark:text-[#e8cf8b] mt-0.5"
+                              className="block font-mono-num text-[10px] font-bold text-[#8f6c1e] dark:text-[#e8cf8b] mt-0.5"
                             >
                               {deriveTrackingCode(c)}
                               {sanitizeTrackingPin(c.trackingPin)
@@ -279,15 +358,22 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({
                       >
                         {c.phone || '—'}
                       </td>
-                      <td className="px-2.5 py-3 text-slate-700 dark:text-slate-300 max-w-[190px]">
+                      <td className="px-2.5 py-3 text-slate-700 dark:text-slate-300 max-w-[200px]">
                         <div className="truncate">
                           {[c.frame, c.lens].filter(Boolean).join(' · ') || '—'}
                         </div>
-                        {c.usageType && (
-                          <div className="text-[11px] font-semibold text-[#8f6c1e] dark:text-[#e8cf8b] mt-0.5">
-                            {USAGE_TYPE_LABELS[c.usageType]}
-                          </div>
-                        )}
+                        <div className="flex items-center gap-1.5 flex-wrap mt-0.5">
+                          {c.usageType && (
+                            <span className="text-[11px] font-semibold text-[#8f6c1e] dark:text-[#e8cf8b]">
+                              {USAGE_TYPE_LABELS[c.usageType]}
+                            </span>
+                          )}
+                          {glassesCount > 1 && (
+                            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-[#e3f2fb] dark:bg-[#1b3042] text-sky-900 dark:text-sky-200 tabular-nums">
+                              {glassesCount} نظارات
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="px-2.5 py-3 tabular-nums font-medium whitespace-nowrap">
                         {c.total}
@@ -308,6 +394,11 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({
                         className="px-2.5 py-3 text-center font-mono-num text-[11px] text-slate-700 dark:text-slate-300 whitespace-nowrap leading-snug"
                         dir="ltr"
                       >
+                        {hasReadingRx && (
+                          <div className="text-[10px] font-bold text-[#8f6c1e] dark:text-[#e8cf8b]">
+                            DISTANCE
+                          </div>
+                        )}
                         <div>
                           <span className="text-[#a8832f] dark:text-[#e8cf8b] font-bold">R: </span>
                           {c.r.join(' / ')}
@@ -316,8 +407,27 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({
                           <span className="text-[#a8832f] dark:text-[#e8cf8b] font-bold">L: </span>
                           {c.l.join(' / ')}
                         </div>
+                        {hasReadingRx && (
+                          <div className="mt-1 pt-1 border-t border-slate-200/80 dark:border-slate-700/80">
+                            <div className="text-[10px] font-bold text-sky-700 dark:text-sky-300">
+                              READING
+                            </div>
+                            {c.readingR && (
+                              <div>
+                                <span className="text-sky-700 dark:text-sky-300 font-bold">R: </span>
+                                {c.readingR.join(' / ')}
+                              </div>
+                            )}
+                            {c.readingL && (
+                              <div>
+                                <span className="text-sky-700 dark:text-sky-300 font-bold">L: </span>
+                                {c.readingL.join(' / ')}
+                              </div>
+                            )}
+                          </div>
+                        )}
                         {(c.add || c.ipd) && (
-                          <div className="text-[10px] font-bold text-slate-600 dark:text-slate-300 flex items-center justify-center gap-2">
+                          <div className="text-[10px] font-bold text-slate-600 dark:text-slate-300 flex items-center justify-center gap-2 mt-0.5">
                             {c.add && <span>ADD: {c.add}</span>}
                             {c.ipd && <span>IPD: {c.ipd}</span>}
                           </div>
@@ -356,6 +466,17 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({
                       </td>
                       <td className="px-2.5 py-3 whitespace-nowrap">
                         <div className="flex items-center justify-end gap-1.5">
+                          {onOpenCustomerProfile && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenCustomerProfile(profileId, 'info')}
+                              aria-label={`ملف وعائلة ${c.name}`}
+                              title="الملف الشخصي والعائلة"
+                              className="min-h-[36px] min-w-[36px] px-2 rounded-xl border border-[#c9a24b]/50 bg-[#f3f9fd] dark:bg-[#1b3042] text-[#8f6c1e] dark:text-[#e8cf8b] hover:border-[#c9a24b] inline-flex items-center justify-center shadow-xs transition-all active:scale-[0.96] cursor-pointer"
+                            >
+                              <Users className="w-4 h-4" />
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => onOpenInvoice(c)}
@@ -409,6 +530,12 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({
             {filtered.map((c) => {
               const rest = calculateRemaining(c.total, c.paid);
               const isArmed = armedDeleteId === c.id;
+              const { profileId, family, role } = resolveCustomerFamilyMeta(c);
+              const hasReadingRx =
+                hasRxTupleValues(c.readingR) || hasRxTupleValues(c.readingL);
+              const glassesCount = Array.isArray(c.glassesItems)
+                ? c.glassesItems.length
+                : 0;
               return (
                 <article
                   key={c.id}
@@ -430,7 +557,20 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({
                       )}
                       <div className="min-w-0">
                         <h3 className="font-bold text-base truncate">{c.name}</h3>
-                        <p className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1.5 flex-wrap">
+                        {family && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenCustomerProfile?.(profileId, 'family')}
+                            className="mt-0.5 inline-flex items-center gap-1 text-[11px] font-bold text-[#8f6c1e] dark:text-[#e8cf8b] bg-[#f3f9fd] dark:bg-[#1b3042] px-2 py-0.5 rounded-lg border border-[#c9a24b]/40 cursor-pointer"
+                          >
+                            <Users className="w-3 h-3 shrink-0" />
+                            <span>
+                              {family.name}
+                              {role ? ` · ${formatFamilyRelationshipLabel(role)}` : ''}
+                            </span>
+                          </button>
+                        )}
+                        <p className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1.5 flex-wrap mt-0.5">
                           <span dir="ltr" className="font-mono-num">
                             {c.phone || 'بدون رقم'}
                           </span>
@@ -459,6 +599,14 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({
                         <span>·</span>
                         <span className="font-bold text-[#8f6c1e] dark:text-[#e8cf8b]">
                           {USAGE_TYPE_LABELS[c.usageType]}
+                        </span>
+                      </>
+                    )}
+                    {glassesCount > 1 && (
+                      <>
+                        <span>·</span>
+                        <span className="font-bold text-sky-700 dark:text-sky-300 tabular-nums">
+                          {glassesCount} نظارات
                         </span>
                       </>
                     )}
@@ -548,10 +696,22 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({
                     dir="ltr"
                   >
                     <div className="rounded-lg border border-slate-200 dark:border-slate-700 py-1.5 px-2">
-                      <span className="text-[#a8832f] dark:text-[#e8cf8b] font-bold">R: </span>
-                      {c.r.join(' / ')}
+                      {hasReadingRx && (
+                        <div className="text-[10px] font-bold text-[#8f6c1e] dark:text-[#e8cf8b]">
+                          DISTANCE
+                        </div>
+                      )}
+                      <div>
+                        <span className="text-[#a8832f] dark:text-[#e8cf8b] font-bold">R: </span>
+                        {c.r.join(' / ')}
+                      </div>
                     </div>
                     <div className="rounded-lg border border-slate-200 dark:border-slate-700 py-1.5 px-2">
+                      {hasReadingRx && (
+                        <div className="text-[10px] font-bold text-[#8f6c1e] dark:text-[#e8cf8b]">
+                          DISTANCE
+                        </div>
+                      )}
                       <div>
                         <span className="text-[#a8832f] dark:text-[#e8cf8b] font-bold">L: </span>
                         {c.l.join(' / ')}
@@ -565,7 +725,40 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2 pt-1">
+                  {hasReadingRx && (
+                    <div
+                      className="grid grid-cols-2 gap-2 text-xs font-mono-num text-center"
+                      dir="ltr"
+                    >
+                      <div className="rounded-lg border border-sky-200 dark:border-sky-900 bg-sky-50/70 dark:bg-sky-950/30 py-1.5 px-2">
+                        <div className="text-[10px] font-bold text-sky-700 dark:text-sky-300">
+                          READING
+                        </div>
+                        <span className="text-sky-700 dark:text-sky-300 font-bold">R: </span>
+                        {(c.readingR || ['-', '-', '-']).join(' / ')}
+                      </div>
+                      <div className="rounded-lg border border-sky-200 dark:border-sky-900 bg-sky-50/70 dark:bg-sky-950/30 py-1.5 px-2">
+                        <div className="text-[10px] font-bold text-sky-700 dark:text-sky-300">
+                          READING
+                        </div>
+                        <span className="text-sky-700 dark:text-sky-300 font-bold">L: </span>
+                        {(c.readingL || ['-', '-', '-']).join(' / ')}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    {onOpenCustomerProfile && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenCustomerProfile(profileId, 'info')}
+                        aria-label={`ملف وعائلة ${c.name}`}
+                        className="min-h-[44px] px-3 rounded-xl border border-[#c9a24b]/50 bg-[#f3f9fd] dark:bg-[#1b3042] text-[#8f6c1e] dark:text-[#e8cf8b] font-semibold text-xs inline-flex items-center justify-center gap-1 shadow-xs transition-all active:scale-[0.98] cursor-pointer"
+                      >
+                        <Users className="w-4 h-4" />
+                        <span>الملف والعائلة</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => onOpenInvoice(c)}

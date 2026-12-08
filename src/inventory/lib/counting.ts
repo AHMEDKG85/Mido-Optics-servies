@@ -13,11 +13,12 @@ export function applyCountScan(params: {
   variant: InvVariant;
   sessionId: string;
   ownerId: string;
+  branchId?: string;
   delta?: number;
   setExactCount?: number;
   nowMs?: number;
 }): { nextMap: Map<string, InvCountItem>; item: InvCountItem } {
-  const { variant, sessionId, ownerId, nowMs = Date.now() } = params;
+  const { variant, sessionId, ownerId, branchId, nowMs = Date.now() } = params;
   const nextMap = new Map(params.items);
   const existing = nextMap.get(variant.id);
   const baseQty = existing ? existing.baseQty : variant.qty;
@@ -40,6 +41,7 @@ export function applyCountScan(params: {
     baseQty,
     countedQty,
     delta: countedQty - baseQty,
+    ...(branchId ? { branchId } : {}),
     updatedAtMs: nowMs,
   };
 

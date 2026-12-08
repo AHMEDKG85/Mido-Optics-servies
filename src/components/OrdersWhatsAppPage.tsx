@@ -565,6 +565,7 @@ export const OrdersWhatsAppPage: React.FC<OrdersWhatsAppPageProps> = ({
               pathname,
               customer: c,
               publicBaseUrl: settings.publicBaseUrl,
+              trackingPortalUrl: settings.trackingPortalUrl,
             });
             const trackingCode = deriveTrackingCode(c);
             const trackingPin = sanitizeTrackingPin(c.trackingPin);
@@ -606,6 +607,9 @@ export const OrdersWhatsAppPage: React.FC<OrdersWhatsAppPageProps> = ({
                             c.frame,
                             c.lens,
                             c.usageType ? USAGE_TYPE_LABELS[c.usageType] : '',
+                            Array.isArray(c.glassesItems) && c.glassesItems.length > 1
+                              ? `${c.glassesItems.length} نظارات`
+                              : '',
                           ]
                             .filter(Boolean)
                             .join(' / ') || 'طلب نظارة'}

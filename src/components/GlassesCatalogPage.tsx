@@ -1,7 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import {
   Barcode,
+  Building2,
   Copy,
+  FolderGit2,
   Glasses,
   Minus,
   Plus,
@@ -11,8 +13,10 @@ import {
   UserPlus,
 } from 'lucide-react';
 import { InventoryStore } from '../inventory/hooks/useInventoryStore';
+import { GitHubImportView } from '../inventory/components/GitHubImportView';
+import { getBranchDisplayName } from '../inventory/lib/branches';
 import { searchInventoryVariants } from '../inventory/lib/search';
-import { InvModel, InvVariant } from '../inventory/types';
+import { ALL_BRANCHES_ID, InvModel, InvVariant } from '../inventory/types';
 
 interface GlassesCatalogPageProps {
   store: InventoryStore;
@@ -27,6 +31,9 @@ export const GlassesCatalogPage: React.FC<GlassesCatalogPageProps> = ({
   onCreateOrderForVariant,
   onToast,
 }) => {
+  const [showGitHubImporter, setShowGitHubImporter] = useState(
+    () => store.activeModels.length === 0
+  );
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategoryId, setSelectedCategoryId] = useState<string>('all');
   const [stockFilter, setStockFilter] = useState<'all' | 'in_stock' | 'low' | 'out'>('all');
@@ -35,7 +42,7 @@ export const GlassesCatalogPage: React.FC<GlassesCatalogPageProps> = ({
 
   const activeCategories = store.activeCategories;
   const activeModels = store.activeModels;
-  const activeVariants = store.activeVariants;
+  const activeVariants = store.activeBranchVariants;
 
   const categoryMap = useMemo(
     () => new Map(activeCategories.map((c) => [c.id, c])),
@@ -97,16 +104,20 @@ export const GlassesCatalogPage: React.FC<GlassesCatalogPageProps> = ({
     if (op === 'deduct' && variant.qty <= 0) return;
     setBusyVariantId(variant.id);
     try {
+      const targetBranch = store.effectiveBranch;
+      const branchLabel = targetBranch ? getBranchDisplayName(targetBranch, 'ar') : 'الفرع الرئيسي';
       await store.adjustStock({
         variantId: variant.id,
         operation: op,
         quantity: 1,
+        branchId: store.effectiveBranchId,
+        branchName: branchLabel,
         reason: op === 'add' ? 'توريد سريع من معرض النظارات' : 'صرف سريع من معرض النظارات',
       });
       onToast(
         op === 'add'
-          ? `تمت إضافة قطعة لـ ${variant.modelName} (${variant.colorName})`
-          : `تم خصم قطعة من ${variant.modelName} (${variant.colorName})`
+          ? `تمت إضافة قطعة لـ ${variant.modelName} (${variant.colorName}) في ${branchLabel}`
+          : `تم خصم قطعة من ${variant.modelName} (${variant.colorName}) في ${branchLabel}`
       );
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'تعذر تعديل الكمية');
@@ -138,11 +149,26 @@ export const GlassesCatalogPage: React.FC<GlassesCatalogPageProps> = ({
               كتالوج ومخزون النظارات
             </h1>
             <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300">
-              تصفّح جميع الموديلات والألوان المتوفرة والباركود مع الربط الفوري بالفواتير.
+              استورد مخزون النظارات مباشرة من مستودع GitHub وتصفّح جميع الموديلات والألوان المتوفرة والباركود مع الربط الفوري بالفواتير.
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowGitHubImporter((prev) => !prev)}
+              className={`min-h-[42px] px-4 py-2 rounded-xl text-xs sm:text-sm font-bold inline-flex items-center gap-2 cursor-pointer transition-all ${
+                showGitHubImporter
+                  ? 'border border-[#c9a24b] bg-[#fbf6ea] dark:bg-[#1f2c39] text-[#8f6c1e] dark:text-[#e8cf8b]'
+                  : 'bg-gradient-to-br from-[#d9b65c] to-[#a8832f] text-white shadow-sm'
+              }`}
+            >
+              <FolderGit2 className="w-4 h-4" />
+              <span>
+                {showGitHubImporter ? 'إخفاء أداة استيراد GitHub' : 'استيراد من مستودع GitHub'}
+              </span>
+            </button>
+
             <button
               type="button"
               onClick={onOpenInventory}
@@ -183,9 +209,43 @@ export const GlassesCatalogPage: React.FC<GlassesCatalogPageProps> = ({
         </div>
       </div>
 
-      {/* Search, Stock Filter & Categories Bar */}
+      {/* GitHub Repository Import Drawer */}
+      {showGitHubImporter && (
+        <GitHubImportView
+          lang={store.settings.language}
+          categories={store.categories}
+          models={store.models}
+          variants={store.variants}
+          defaultThreshold={store.settings.defaultLowStockThreshold}
+          onImportValidRows={(rows) => store.importValidatedExcelRows(rows, store.effectiveBranchId)}
+          onRestoreBackupPayload={store.restoreFromBackupPayload}
+          onImportSuccess={() => setShowGitHubImporter(false)}
+          onToast={onToast}
+        />
+      )}
+
+      {/* Search, Branch Switcher, Stock Filter & Categories Bar */}
       <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#15232f] p-4 space-y-3">
         <div className="flex flex-wrap items-center gap-3">
+          {store.activeBranches.length > 0 && (
+            <div className="inline-flex items-center gap-1.5 rounded-xl border border-[#c9a24b]/50 bg-[#fbf6ea] dark:bg-[#0d1722] px-3 min-h-[42px]">
+              <Building2 className="w-4 h-4 text-[#c9a24b] shrink-0" />
+              <select
+                aria-label="اختيار الفرع في كتالوج النظارات"
+                value={store.activeBranchId}
+                onChange={(e) => store.setActiveBranchId(e.target.value)}
+                className="bg-transparent text-xs font-bold text-[#8f6c1e] dark:text-[#e8cf8b] focus:outline-none cursor-pointer"
+              >
+                <option value={ALL_BRANCHES_ID}>كل الفروع (إجمالي مجمّع)</option>
+                {store.activeBranches.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    [{b.code}] {getBranchDisplayName(b, 'ar')}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
           <div className="relative flex-1 min-w-[220px]">
             <Search className="w-4 h-4 text-[#c9a24b] absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
@@ -271,9 +331,19 @@ export const GlassesCatalogPage: React.FC<GlassesCatalogPageProps> = ({
           </h2>
           <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 max-w-md mx-auto">
             {activeModels.length === 0
-              ? 'أضف موديلات جديدة من قسم المخزون لعرضها هنا.'
+              ? 'استخدم أداة استيراد GitHub أعلاه لجلب كتالوج النظارات من المستودع، أو أضف موديلات جديدة من قسم المخزون.'
               : 'جرّب تغيير التصنيف أو البحث بكلمة أخرى أو مسح الفلاتر.'}
           </p>
+          {!showGitHubImporter && activeModels.length === 0 && (
+            <button
+              type="button"
+              onClick={() => setShowGitHubImporter(true)}
+              className="min-h-[42px] px-4 py-2 rounded-xl bg-gradient-to-br from-[#d9b65c] to-[#a8832f] text-white text-xs sm:text-sm font-bold inline-flex items-center gap-2 cursor-pointer"
+            >
+              <FolderGit2 className="w-4 h-4" />
+              <span>فتح أداة الاستيراد من GitHub</span>
+            </button>
+          )}
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -434,6 +504,15 @@ export const GlassesCatalogPage: React.FC<GlassesCatalogPageProps> = ({
                           </button>
                         </div>
                       </div>
+
+                      {store.activeBranches.length > 1 && (
+                        <p className="text-[11px] font-mono-num text-slate-500 dark:text-slate-400">
+                          {store
+                            .getVariantBranchesSummary(activeVariant)
+                            .map((b) => `${b.branch.code}: ${b.qty}`)
+                            .join(' · ')}
+                        </p>
+                      )}
 
                       {onCreateOrderForVariant && (
                         <button

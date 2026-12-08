@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Archive,
   BarChart3,
+  Building2,
   Camera,
   ClipboardCheck,
   ExternalLink,
@@ -22,9 +23,10 @@ import {
 } from 'lucide-react';
 import { InventoryStore } from '../hooks/useInventoryStore';
 import { getInvDict } from '../i18n';
-import { downloadBarcodeLabelsPdf, variantsToPrintableLabels } from '../lib/labelPdf';
-import { InvModel, InvSectionTab, InvVariant } from '../types';
+import { getBranchDisplayName } from '../lib/branches';
+import { ALL_BRANCHES_ID, InvModel, InvSectionTab, InvVariant } from '../types';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
+import { BranchesView } from './BranchesView';
 import { CategoriesView } from './CategoriesView';
 import { CountingView } from './CountingView';
 import { DashboardView } from './DashboardView';
@@ -57,8 +59,8 @@ export const InventoryShell: React.FC<InventoryShellProps> = ({ store, mode, onT
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
-  const totalQty = store.activeVariants.reduce((sum, v) => sum + v.qty, 0);
-  const outOfStockCount = store.activeVariants.filter((v) => v.qty <= 0).length;
+  const totalQty = store.activeBranchVariants.reduce((sum, v) => sum + v.qty, 0);
+  const outOfStockCount = store.activeBranchVariants.filter((v) => v.qty <= 0).length;
 
   // Global USB barcode scanner wedge listener when focus isn't inside an input/textarea/select
   useEffect(() => {
@@ -107,6 +109,7 @@ export const InventoryShell: React.FC<InventoryShellProps> = ({ store, mode, onT
       icon: Glasses,
       badge: store.lowStockAlerts.length > 0 ? store.lowStockAlerts.length : undefined,
     },
+    { id: 'branches', label: dict.nav.branches, icon: Building2 },
     { id: 'categories', label: dict.nav.categories, icon: FolderCog },
     { id: 'movements', label: dict.nav.movements, icon: History },
     { id: 'counting', label: dict.nav.counting, icon: ClipboardCheck },
@@ -147,6 +150,24 @@ export const InventoryShell: React.FC<InventoryShellProps> = ({ store, mode, onT
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {/* Branch Switcher */}
+            <div className="inline-flex items-center gap-1.5 rounded-xl border border-[#c9a24b]/45 bg-[#fbf6ea] dark:bg-[#0d1722] px-2.5 min-h-[34px]">
+              <Building2 className="w-3.5 h-3.5 text-[#c9a24b] shrink-0" />
+              <select
+                aria-label={dict.activeBranchLabel}
+                value={store.activeBranchId}
+                onChange={(e) => store.setActiveBranchId(e.target.value)}
+                className="bg-transparent text-xs font-bold text-[#8f6c1e] dark:text-[#e8cf8b] focus:outline-none cursor-pointer py-1"
+              >
+                <option value={ALL_BRANCHES_ID}>{dict.allBranchesLabel}</option>
+                {store.activeBranches.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    [{b.code}] {getBranchDisplayName(b, lang)}
+                  </option>
+                ))}
+              </select>
+            </div>
+
             {/* Sync Status */}
             <div
               className={`min-h-[34px] px-3 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 ${
@@ -287,11 +308,17 @@ export const InventoryShell: React.FC<InventoryShellProps> = ({ store, mode, onT
         <DashboardView
           lang={lang}
           totalModelsCount={store.activeModels.length}
-          totalVariantsCount={store.activeVariants.length}
+          totalVariantsCount={store.activeBranchVariants.length}
           totalQty={totalQty}
           outOfStockCount={outOfStockCount}
           lowStockAlerts={store.lowStockAlerts}
           recentMovements={store.movements}
+          branches={store.activeBranches}
+          branchStock={store.branchStock}
+          variants={store.activeVariants}
+          activeBranchId={store.activeBranchId}
+          onSelectBranch={store.setActiveBranchId}
+          onOpenBranchesTab={() => setActiveTab('branches')}
           onNavigateTab={setActiveTab}
           onOpenAddProduct={handleOpenAddProduct}
           onFocusSearch={() => {
@@ -310,7 +337,11 @@ export const InventoryShell: React.FC<InventoryShellProps> = ({ store, mode, onT
           lang={lang}
           categories={store.categories}
           models={store.models}
-          variants={store.variants}
+          variants={store.branchVariants}
+          branches={store.activeBranches}
+          branchStock={store.branchStock}
+          activeBranchId={store.activeBranchId}
+          effectiveBranchId={store.effectiveBranchId}
           imageMap={store.imageMap}
           settings={store.settings}
           searchQuery={searchQuery}
@@ -333,12 +364,28 @@ export const InventoryShell: React.FC<InventoryShellProps> = ({ store, mode, onT
         />
       )}
 
+      {activeTab === 'branches' && (
+        <BranchesView
+          lang={lang}
+          branches={store.branches}
+          activeBranchId={store.activeBranchId}
+          branchStock={store.branchStock}
+          variants={store.variants}
+          onSelectActiveBranch={store.setActiveBranchId}
+          onAddBranch={store.addBranch}
+          onUpdateBranch={store.updateBranch}
+          onSoftDeleteBranch={store.softDeleteBranch}
+          onNavigateToProducts={() => setActiveTab('products')}
+          onToast={onToast}
+        />
+      )}
+
       {activeTab === 'categories' && (
         <CategoriesView
           lang={lang}
           categories={store.categories}
           models={store.models}
-          variants={store.variants}
+          variants={store.branchVariants}
           onAddCategory={async (name, nameAr) => {
             await store.addCategory(name, nameAr);
           }}
@@ -359,6 +406,9 @@ export const InventoryShell: React.FC<InventoryShellProps> = ({ store, mode, onT
           movements={store.movements}
           purchases={store.purchases}
           variants={store.variants}
+          branches={store.activeBranches}
+          branchStock={store.branchStock}
+          effectiveBranchId={store.effectiveBranchId}
           onRecordPurchase={store.recordPurchase}
           onToast={onToast}
         />
@@ -372,6 +422,9 @@ export const InventoryShell: React.FC<InventoryShellProps> = ({ store, mode, onT
           activeCountSessionId={store.activeCountSessionId}
           onSelectSession={store.setActiveCountSessionId}
           variants={store.variants}
+          branches={store.activeBranches}
+          branchStock={store.branchStock}
+          effectiveBranchId={store.effectiveBranchId}
           onStartSession={store.startCountSession}
           onScanOrUpdateItem={store.scanOrUpdateCountItem}
           onApproveSession={store.approveCountSession}
@@ -397,6 +450,9 @@ export const InventoryShell: React.FC<InventoryShellProps> = ({ store, mode, onT
           models={store.models}
           variants={store.variants}
           movements={store.movements}
+          branches={store.activeBranches}
+          branchStock={store.branchStock}
+          effectiveBranchId={store.effectiveBranchId}
           defaultThreshold={store.settings.defaultLowStockThreshold}
           onImportValidRows={store.importValidatedExcelRows}
           onToast={onToast}
@@ -426,6 +482,9 @@ export const InventoryShell: React.FC<InventoryShellProps> = ({ store, mode, onT
           movements={store.movements}
           purchases={store.purchases}
           counts={store.counts}
+          branches={store.branches}
+          branchStock={store.branchStock}
+          initialBranchId={store.activeBranchId}
           onToast={onToast}
         />
       )}
@@ -436,6 +495,9 @@ export const InventoryShell: React.FC<InventoryShellProps> = ({ store, mode, onT
           categories={store.categories}
           models={store.models}
           variants={store.variants}
+          branches={store.branches}
+          onRestoreBranch={store.restoreBranch}
+          onPermanentDeleteBranch={store.permanentDeleteBranch}
           onRestoreCategory={store.restoreCategory}
           onPermanentDeleteCategory={store.permanentDeleteCategory}
           onRestoreModel={store.restoreModel}
@@ -469,6 +531,8 @@ export const InventoryShell: React.FC<InventoryShellProps> = ({ store, mode, onT
         isOpen={productModalOpen}
         lang={lang}
         categories={store.categories}
+        branches={store.activeBranches}
+        defaultBranchId={store.effectiveBranchId}
         defaultThreshold={store.settings.defaultLowStockThreshold}
         editingModel={editingModel}
         editingModelImageUrl={editingModel?.imageId ? store.imageMap.get(editingModel.imageId) : undefined}
@@ -481,29 +545,10 @@ export const InventoryShell: React.FC<InventoryShellProps> = ({ store, mode, onT
           const created = await store.createModelWithVariants(input);
           setRecentlyCreatedVariants(created.variants);
           setActiveTab('products');
-          let pdfGenerated = false;
-          if (created.variants.length > 0) {
-            try {
-              downloadBarcodeLabelsPdf({
-                items: variantsToPrintableLabels(created.variants),
-                preset: store.settings.labelPreset,
-                labelWidthMm: store.settings.labelWidthMm,
-                labelHeightMm: store.settings.labelHeightMm,
-                showPrice: true,
-              });
-              pdfGenerated = true;
-            } catch {
-              pdfGenerated = false;
-            }
-          }
           onToast(
             lang === 'en'
-              ? pdfGenerated
-                ? `Created ${created.model.name} with ${created.variants.length} barcode(s) and downloaded PDF labels`
-                : `Created ${created.model.name} with ${created.variants.length} barcode(s)`
-              : pdfGenerated
-                ? `تمت إضافة ${created.model.name} وتوليد ${created.variants.length} باركود وتحميل ملف PDF تلقائياً`
-                : `تمت إضافة ${created.model.name} وتوليد ${created.variants.length} باركود`
+              ? `Created ${created.model.name} with ${created.variants.length} barcode(s)`
+              : `تمت إضافة ${created.model.name} وتوليد ${created.variants.length} باركود`
           );
           return created;
         }}

@@ -7,9 +7,7 @@ import {
   User,
 } from 'firebase/auth';
 import {
-  disableNetwork,
   doc,
-  enableNetwork,
   Firestore,
   getDocFromServer,
   getFirestore,
@@ -26,7 +24,7 @@ try {
   firestoreInstance = initializeFirestore(
     app,
     {
-      experimentalForceLongPolling: true,
+      experimentalAutoDetectLongPolling: true,
       localCache: persistentLocalCache({
         tabManager: persistentMultipleTabManager(),
       }),
@@ -35,18 +33,6 @@ try {
   );
 } catch {
   firestoreInstance = getFirestore(app, firebaseConfig.firestoreDatabaseId);
-}
-
-if (typeof window !== 'undefined') {
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-    void disableNetwork(firestoreInstance).catch(() => {});
-  }
-  window.addEventListener('offline', () => {
-    void disableNetwork(firestoreInstance).catch(() => {});
-  });
-  window.addEventListener('online', () => {
-    void enableNetwork(firestoreInstance).catch(() => {});
-  });
 }
 
 export const db = firestoreInstance;
@@ -111,70 +97,34 @@ export interface ConnectionTestResult {
   message: string;
 }
 
-export function isFirestoreConnectivityError(error: unknown): boolean {
-  if (!error) return false;
-  const code =
-    typeof error === 'object' && error !== null && 'code' in error
-      ? String((error as { code?: unknown }).code || '').toLowerCase()
-      : '';
-  const msg = (error instanceof Error ? error.message : String(error)).toLowerCase();
-  return (
-    code === 'unavailable' ||
-    msg.includes('the client is offline') ||
-    msg.includes('could not reach cloud firestore backend') ||
-    msg.includes('backend didn\'t respond') ||
-    msg.includes('network error') ||
-    msg.includes('failed to fetch')
-  );
-}
-
-let inFlightConnectionTest: Promise<ConnectionTestResult> | null = null;
-
 export async function testConnection(): Promise<ConnectionTestResult> {
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+  const startedAt = Date.now();
+  try {
+    await getDocFromServer(doc(db, 'test', 'connection'));
     return {
-      status: 'offline',
+      status: 'connected',
       checkedAt: Date.now(),
-      latencyMs: 0,
-      message: 'الجهاز غير متصل بالإنترنت حالياً — يعمل التطبيق في الوضع المحلي.',
+      latencyMs: Math.max(0, Date.now() - startedAt),
+      message: 'تم الاتصال بخادم Cloud Firestore بنجاح.',
+    };
+  } catch (error) {
+    const rawMsg = error instanceof Error ? error.message : String(error);
+    if (rawMsg.includes('the client is offline')) {
+      console.warn('Firestore connection check: operating in offline mode until backend responds.');
+      return {
+        status: 'offline',
+        checkedAt: Date.now(),
+        latencyMs: Math.max(0, Date.now() - startedAt),
+        message: 'العميل غير متصل بالخادم (the client is offline).',
+      };
+    }
+    return {
+      status: 'error',
+      checkedAt: Date.now(),
+      latencyMs: Math.max(0, Date.now() - startedAt),
+      message: rawMsg,
     };
   }
-  if (inFlightConnectionTest) {
-    return inFlightConnectionTest;
-  }
-
-  inFlightConnectionTest = (async (): Promise<ConnectionTestResult> => {
-    const startedAt = Date.now();
-    try {
-      await getDocFromServer(doc(db, 'test', 'connection'));
-      return {
-        status: 'connected',
-        checkedAt: Date.now(),
-        latencyMs: Math.max(0, Date.now() - startedAt),
-        message: 'تم الاتصال بخادم Cloud Firestore بنجاح.',
-      };
-    } catch (error) {
-      const rawMsg = error instanceof Error ? error.message : String(error);
-      if (isFirestoreConnectivityError(error)) {
-        return {
-          status: 'offline',
-          checkedAt: Date.now(),
-          latencyMs: Math.max(0, Date.now() - startedAt),
-          message: 'تعذر الوصول السريع لخادم Firestore — يعمل التطبيق من الذاكرة المحلية وسيعيد المزامنة تلقائياً.',
-        };
-      }
-      return {
-        status: 'error',
-        checkedAt: Date.now(),
-        latencyMs: Math.max(0, Date.now() - startedAt),
-        message: rawMsg,
-      };
-    } finally {
-      inFlightConnectionTest = null;
-    }
-  })();
-
-  return inFlightConnectionTest;
 }
 
 void testConnection();

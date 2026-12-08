@@ -14,9 +14,12 @@ export interface InvDictionary {
   searchPlaceholder: string;
   scanBarcode: string;
   usbScannerReady: string;
+  allBranchesLabel: string;
+  activeBranchLabel: string;
   nav: {
     dashboard: string;
     products: string;
+    branches: string;
     categories: string;
     movements: string;
     counting: string;
@@ -117,9 +120,12 @@ const AR: InvDictionary = {
   searchPlaceholder: 'بحث فوري بالباركود أو SKU أو اسم الموديل أو الماركة أو اللون أو التصنيف...',
   scanBarcode: 'مسح بالكاميرا',
   usbScannerReady: 'ماسح USB جاهز',
+  allBranchesLabel: 'كل الفروع (إجمالي مجمّع)',
+  activeBranchLabel: 'الفرع النشط',
   nav: {
     dashboard: 'لوحة التحكم',
     products: 'المنتجات والألوان',
+    branches: 'الفروع والمخازن',
     categories: 'التصنيفات',
     movements: 'حركات المخزون',
     counting: 'الجرد الذكي',
@@ -220,9 +226,12 @@ const EN: InvDictionary = {
   searchPlaceholder: 'Instant search by barcode, SKU, model name, brand, color, or category...',
   scanBarcode: 'Camera Scan',
   usbScannerReady: 'USB Scanner Ready',
+  allBranchesLabel: 'All Branches (Consolidated)',
+  activeBranchLabel: 'Active Branch',
   nav: {
     dashboard: 'Dashboard',
     products: 'Products & Colors',
+    branches: 'Branches',
     categories: 'Categories',
     movements: 'Movements',
     counting: 'Smart Counting',

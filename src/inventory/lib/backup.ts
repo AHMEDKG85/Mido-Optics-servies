@@ -1,5 +1,7 @@
 import {
   InvBackupPayload,
+  InvBranch,
+  InvBranchStock,
   InvCategory,
   InvImage,
   InvModel,
@@ -20,6 +22,8 @@ export function computeSnapshotHash(raw: string): string {
 }
 
 export function buildInventoryBackupPayload(params: {
+  branches?: InvBranch[];
+  branchStock?: InvBranchStock[];
   categories: InvCategory[];
   models: InvModel[];
   variants: InvVariant[];
@@ -34,6 +38,8 @@ export function buildInventoryBackupPayload(params: {
   const body = {
     version: 1 as const,
     exportedAtMs,
+    ...(params.branches ? { branches: params.branches } : {}),
+    ...(params.branchStock ? { branchStock: params.branchStock } : {}),
     categories: params.categories,
     models: params.models,
     variants: params.variants,
@@ -59,6 +65,8 @@ export function parseInventoryBackupPayload(rawJson: string): InvBackupPayload |
       version: 1,
       exportedAtMs: Number(parsed.exportedAtMs) || Date.now(),
       hash: typeof parsed.hash === 'string' && parsed.hash ? parsed.hash : 'imported',
+      ...(Array.isArray(parsed.branches) ? { branches: parsed.branches } : {}),
+      ...(Array.isArray(parsed.branchStock) ? { branchStock: parsed.branchStock } : {}),
       categories: parsed.categories,
       models: parsed.models,
       variants: parsed.variants,

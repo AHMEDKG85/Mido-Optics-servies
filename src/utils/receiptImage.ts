@@ -12,6 +12,7 @@ import {
   formatArabicDateTime,
   formatArabicPickupDate,
 } from './optics';
+import { hasRxTupleValues } from './family';
 import { deriveTrackingCode, sanitizeTrackingPin } from './trackingSync';
 
 export type ThermalRollWidth = '80mm' | '58mm';
@@ -50,7 +51,11 @@ export async function renderThermalReceiptCanvas(params: {
 }): Promise<HTMLCanvasElement> {
   const { customer, repair, shopName, trackingUrl, rollWidth = '80mm' } = params;
   const width = rollWidth === '58mm' ? 420 : 576;
-  const tempHeight = 1480;
+  const glassesCount =
+    customer && Array.isArray(customer.glassesItems) && customer.glassesItems.length > 0
+      ? customer.glassesItems.length
+      : 1;
+  const tempHeight = Math.max(1680, 1480 + glassesCount * 360);
   const tempCanvas = document.createElement('canvas');
   tempCanvas.width = width;
   tempCanvas.height = tempHeight;
@@ -155,8 +160,12 @@ export async function renderThermalReceiptCanvas(params: {
     if (usageLabel) {
       drawKeyValueRow('نوع الاستخدام:', usageLabel, true);
     }
-    drawKeyValueRow('الشمبر:', customer.frame || '—');
-    drawKeyValueRow('العدسات:', customer.lens || '—');
+    if (Array.isArray(customer.glassesItems) && customer.glassesItems.length > 1) {
+      drawKeyValueRow('عدد النظارات:', `${customer.glassesItems.length} نظارات`, true);
+    } else {
+      drawKeyValueRow('الشمبر:', customer.frame || '—');
+      drawKeyValueRow('العدسات:', customer.lens || '—');
+    }
     if (customer.pickupDate) {
       drawKeyValueRow('موعد الاستلام:', formatArabicPickupDate(customer.pickupDate));
     }
@@ -165,60 +174,139 @@ export async function renderThermalReceiptCanvas(params: {
     y += 18;
     drawDashedLine(y);
 
-    // Eye table
-    y += 26;
-    ctx.direction = 'rtl';
-    ctx.textAlign = 'center';
-    ctx.fillStyle = '#000000';
-    ctx.font = `bold ${isCompact ? 15 : 18}px "Cairo", "Segoe UI", Tahoma, sans-serif`;
-    ctx.fillText('مقاس النظر (R / L)', width / 2, y);
-
-    y += 12;
-    const colW = innerW / 4;
-    const rowH = isCompact ? 32 : 36;
-    ctx.strokeStyle = '#0f172a';
-    ctx.lineWidth = 1.5;
-    ctx.strokeRect(pad, y, innerW, rowH * 3);
-
-    ctx.fillStyle = '#f1f5f9';
-    ctx.fillRect(pad + 1, y + 1, innerW - 2, rowH - 1);
-
-    ctx.direction = 'ltr';
-    ctx.fillStyle = '#000000';
-    ctx.font = `bold ${isCompact ? 13 : 16}px monospace`;
-    ['EYE', 'SPH', 'CYL', 'AXIS'].forEach((h, i) => {
-      ctx.fillText(h, pad + colW * i + colW / 2, y + (isCompact ? 21 : 24));
-    });
-
-    [
-      ['R', customer.r],
-      ['L', customer.l],
-    ].forEach(([lbl, vals], rIdx) => {
-      const ry = y + rowH * (rIdx + 1);
-      ctx.beginPath();
-      ctx.moveTo(pad, ry);
-      ctx.lineTo(pad + innerW, ry);
-      ctx.stroke();
-
-      ctx.font = `bold ${isCompact ? 14 : 17}px monospace`;
-      ctx.fillText(String(lbl), pad + colW / 2, ry + (isCompact ? 21 : 24));
-      (vals as string[]).forEach((v, cIdx) => {
-        ctx.font = `600 ${isCompact ? 14 : 17}px monospace`;
-        ctx.fillText(v || '-', pad + colW * (cIdx + 1) + colW / 2, ry + (isCompact ? 21 : 24));
-      });
-    });
-
-    y += rowH * 3;
-    if (customer.add || customer.ipd) {
-      y += 26;
-      ctx.direction = 'ltr';
+    const drawRxTableBlock = (
+      title: string,
+      rTuple: string[],
+      lTuple: string[]
+    ) => {
+      y += 24;
+      ctx.direction = 'rtl';
       ctx.textAlign = 'center';
       ctx.fillStyle = '#000000';
-      ctx.font = `bold ${isCompact ? 14 : 17}px monospace`;
-      const extraParts: string[] = [];
-      if (customer.add) extraParts.push(`ADD (L): ${customer.add}`);
-      if (customer.ipd) extraParts.push(`IPD: ${customer.ipd}`);
-      ctx.fillText(extraParts.join('  |  '), width / 2, y);
+      ctx.font = `bold ${isCompact ? 14 : 17}px "Cairo", "Segoe UI", Tahoma, sans-serif`;
+      ctx.fillText(title, width / 2, y);
+
+      y += 10;
+      const colW = innerW / 4;
+      const rowH = isCompact ? 30 : 34;
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(pad, y, innerW, rowH * 3);
+
+      ctx.fillStyle = '#f1f5f9';
+      ctx.fillRect(pad + 1, y + 1, innerW - 2, rowH - 1);
+
+      ctx.direction = 'ltr';
+      ctx.fillStyle = '#000000';
+      ctx.font = `bold ${isCompact ? 13 : 16}px monospace`;
+      ['EYE', 'SPH', 'CYL', 'AXIS'].forEach((h, i) => {
+        ctx.fillText(h, pad + colW * i + colW / 2, y + (isCompact ? 20 : 23));
+      });
+
+      [
+        ['R', rTuple],
+        ['L', lTuple],
+      ].forEach(([lbl, vals], rIdx) => {
+        const ry = y + rowH * (rIdx + 1);
+        ctx.beginPath();
+        ctx.moveTo(pad, ry);
+        ctx.lineTo(pad + innerW, ry);
+        ctx.stroke();
+
+        ctx.font = `bold ${isCompact ? 14 : 17}px monospace`;
+        ctx.fillText(String(lbl), pad + colW / 2, ry + (isCompact ? 20 : 23));
+        (vals as string[]).forEach((v, cIdx) => {
+          ctx.font = `600 ${isCompact ? 14 : 17}px monospace`;
+          ctx.fillText(v || '-', pad + colW * (cIdx + 1) + colW / 2, ry + (isCompact ? 20 : 23));
+        });
+      });
+
+      y += rowH * 3;
+    };
+
+    if (Array.isArray(customer.glassesItems) && customer.glassesItems.length > 0) {
+      customer.glassesItems.forEach((item, idx) => {
+        const itemUsage = item.usageType ? USAGE_TYPE_LABELS[item.usageType] : '';
+        const itemTotal = (item.framePrice || 0) + (item.lensPrice || 0);
+        const headerLabel =
+          customer.glassesItems!.length > 1
+            ? `نظارة ${idx + 1}${itemUsage ? ` (${itemUsage})` : ''}`
+            : itemUsage
+            ? `الاستخدام: ${itemUsage}`
+            : 'تفاصيل النظارة';
+        y += 22;
+        ctx.direction = 'rtl';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = '#0f172a';
+        ctx.font = `bold ${isCompact ? 14 : 17}px "Cairo", "Segoe UI", Tahoma, sans-serif`;
+        ctx.fillText(
+          itemTotal > 0 ? `${headerLabel} · ${itemTotal} ج` : headerLabel,
+          width / 2,
+          y
+        );
+        if (item.frame || item.lens) {
+          y += 20;
+          ctx.fillStyle = '#334155';
+          ctx.font = `600 ${isCompact ? 13 : 15}px "Cairo", "Segoe UI", Tahoma, sans-serif`;
+          ctx.fillText([item.frame, item.lens].filter(Boolean).join(' · ').slice(0, 44), width / 2, y);
+        }
+        const hasReading =
+          item.usageType === 'distance_reading' ||
+          hasRxTupleValues(item.readingR) ||
+          hasRxTupleValues(item.readingL);
+        drawRxTableBlock(
+          hasReading ? 'مقاس المسافات (Distance)' : 'مقاس النظر (R / L)',
+          item.r,
+          item.l
+        );
+        if (hasReading) {
+          drawRxTableBlock(
+            'مقاس القراءة (Reading)',
+            item.readingR || ['-', '-', '-'],
+            item.readingL || ['-', '-', '-']
+          );
+        }
+        if (item.add || item.ipd) {
+          y += 24;
+          ctx.direction = 'ltr';
+          ctx.textAlign = 'center';
+          ctx.fillStyle = '#000000';
+          ctx.font = `bold ${isCompact ? 13 : 16}px monospace`;
+          const extraParts: string[] = [];
+          if (item.add) extraParts.push(`ADD: ${item.add}`);
+          if (item.ipd) extraParts.push(`IPD: ${item.ipd}`);
+          ctx.fillText(extraParts.join('  |  '), width / 2, y);
+        }
+        y += 10;
+      });
+    } else {
+      const hasReading =
+        customer.usageType === 'distance_reading' ||
+        hasRxTupleValues(customer.readingR) ||
+        hasRxTupleValues(customer.readingL);
+      drawRxTableBlock(
+        hasReading ? 'مقاس المسافات (Distance)' : 'مقاس النظر (R / L)',
+        customer.r,
+        customer.l
+      );
+      if (hasReading) {
+        drawRxTableBlock(
+          'مقاس القراءة (Reading)',
+          customer.readingR || ['-', '-', '-'],
+          customer.readingL || ['-', '-', '-']
+        );
+      }
+      if (customer.add || customer.ipd) {
+        y += 26;
+        ctx.direction = 'ltr';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = '#000000';
+        ctx.font = `bold ${isCompact ? 14 : 17}px monospace`;
+        const extraParts: string[] = [];
+        if (customer.add) extraParts.push(`ADD (L): ${customer.add}`);
+        if (customer.ipd) extraParts.push(`IPD: ${customer.ipd}`);
+        ctx.fillText(extraParts.join('  |  '), width / 2, y);
+      }
     }
 
     y += 18;

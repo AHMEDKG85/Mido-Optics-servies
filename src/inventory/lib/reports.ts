@@ -1,4 +1,8 @@
 import {
+  ALL_BRANCHES_ID,
+  DEFAULT_MAIN_BRANCH_ID,
+  InvBranch,
+  InvBranchStock,
   InvCategory,
   InvCountSession,
   InvModel,
@@ -6,6 +10,12 @@ import {
   InvPurchase,
   InvVariant,
 } from '../types';
+import {
+  buildDefaultBranch,
+  projectVariantsForBranch,
+  resolveVariantBranchQty,
+  resolveVariantBranchThreshold,
+} from './branches';
 import { normalizeSearchText } from './search';
 
 export interface ReportFilter {
@@ -13,8 +23,24 @@ export interface ReportFilter {
   dateTo?: string;
   categoryId?: string;
   modelId?: string;
+  branchId?: string;
   colorQuery?: string;
   barcodeQuery?: string;
+}
+
+export interface BranchStockSummary {
+  branchId: string;
+  code: string;
+  branchName: string;
+  branchNameAr: string;
+  isDefault: boolean;
+  variantsWithStock: number;
+  totalQty: number;
+  outOfStockCount: number;
+  lowStockCount: number;
+  sellingValue: number;
+  soldQty: number;
+  purchasedQty: number;
 }
 
 export interface CategoryStockSummary {
@@ -54,6 +80,7 @@ export interface InventoryReportsData {
   fastMovingModels: ModelSalesSummary[];
   slowMovingModels: ModelSalesSummary[];
   byCategory: CategoryStockSummary[];
+  byBranch: BranchStockSummary[];
   byModel: Array<{
     modelId: string;
     sku: string;
@@ -82,6 +109,8 @@ export interface InventoryReportsData {
 }
 
 export function buildInventoryReports(params: {
+  branches?: InvBranch[];
+  branchStock?: InvBranchStock[];
   categories: InvCategory[];
   models: InvModel[];
   variants: InvVariant[];
@@ -90,11 +119,31 @@ export function buildInventoryReports(params: {
   counts: InvCountSession[];
   filter: ReportFilter;
 }): InventoryReportsData {
-  const { categories, models, variants, movements, purchases, counts, filter } = params;
+  const {
+    branches,
+    branchStock = [],
+    categories,
+    models,
+    variants,
+    movements,
+    purchases,
+    counts,
+    filter,
+  } = params;
 
   const activeCategories = categories.filter((c) => c.status === 'active');
   const activeModels = models.filter((m) => m.status === 'active');
-  const activeVariants = variants.filter((v) => v.status === 'active');
+  const rawActiveVariants = variants.filter((v) => v.status === 'active');
+
+  const selectedBranchId = filter.branchId && filter.branchId !== ALL_BRANCHES_ID ? filter.branchId : ALL_BRANCHES_ID;
+  const activeVariants =
+    branches || branchStock.length > 0 || selectedBranchId !== ALL_BRANCHES_ID
+      ? projectVariantsForBranch({
+          variants: rawActiveVariants,
+          branchId: selectedBranchId,
+          branchStock,
+        })
+      : rawActiveVariants;
 
   const colorNorm = normalizeSearchText(filter.colorQuery || '');
   const barcodeNorm = (filter.barcodeQuery || '').trim().toUpperCase();
@@ -127,12 +176,20 @@ export function buildInventoryReports(params: {
 
   const filteredMovements = movements.filter((m) => {
     if (m.createdAtMs < fromMs || m.createdAtMs > toMs) return false;
+    if (selectedBranchId !== ALL_BRANCHES_ID) {
+      const mBranch = m.branchId || DEFAULT_MAIN_BRANCH_ID;
+      if (mBranch !== selectedBranchId) return false;
+    }
     if (hasVariantFilter && !variantIdSet.has(m.variantId)) return false;
     return true;
   });
 
   const filteredPurchases = purchases.filter((p) => {
     if (p.createdAtMs < fromMs || p.createdAtMs > toMs) return false;
+    if (selectedBranchId !== ALL_BRANCHES_ID) {
+      const pBranch = p.branchId || DEFAULT_MAIN_BRANCH_ID;
+      if (pBranch !== selectedBranchId) return false;
+    }
     if (hasVariantFilter && !p.lines.some((line) => variantIdSet.has(line.variantId))) return false;
     return true;
   });
@@ -244,6 +301,57 @@ export function buildInventoryReports(params: {
     };
   });
 
+  // By Branch
+  const effectiveBranches =
+    branches && branches.filter((b) => b.status === 'active').length > 0
+      ? branches.filter((b) => b.status === 'active').sort((a, b) => a.sortOrder - b.sortOrder)
+      : [buildDefaultBranch()];
+
+  const baseVariantsForBranches = rawActiveVariants.filter((v) => variantIdSet.has(v.id));
+  const byBranch: BranchStockSummary[] = effectiveBranches.map((br) => {
+    let brQty = 0;
+    let brValue = 0;
+    let variantsWithStock = 0;
+    let outCount = 0;
+    let lowCount = 0;
+
+    for (const v of baseVariantsForBranches) {
+      const q = resolveVariantBranchQty({ variant: v, branchId: br.id, branchStock });
+      const th = resolveVariantBranchThreshold({ variant: v, branchId: br.id, branchStock });
+      brQty += q;
+      brValue += q * (Number(v.price) || 0);
+      if (q > 0) variantsWithStock += 1;
+      if (q <= 0) outCount += 1;
+      else if (q <= th) lowCount += 1;
+    }
+
+    let brSold = 0;
+    let brPurchased = 0;
+    for (const m of movements) {
+      if (m.createdAtMs < fromMs || m.createdAtMs > toMs) continue;
+      if (hasVariantFilter && !variantIdSet.has(m.variantId)) continue;
+      if ((m.branchId || DEFAULT_MAIN_BRANCH_ID) !== br.id) continue;
+      if (m.type === 'sale_out') brSold += Math.abs(m.delta);
+      else if (m.type === 'sale_restore') brSold = Math.max(0, brSold - Math.abs(m.delta));
+      else if (m.type === 'purchase_in') brPurchased += Math.max(0, m.delta);
+    }
+
+    return {
+      branchId: br.id,
+      code: br.code,
+      branchName: br.name,
+      branchNameAr: br.nameAr,
+      isDefault: br.isDefault,
+      variantsWithStock,
+      totalQty: brQty,
+      outOfStockCount: outCount,
+      lowStockCount: lowCount,
+      sellingValue: Math.round(brValue * 100) / 100,
+      soldQty: brSold,
+      purchasedQty: brPurchased,
+    };
+  });
+
   // By Color
   const colorAgg = new Map<string, { variantsCount: number; totalQty: number }>();
   for (const v of filteredVariants) {
@@ -260,7 +368,11 @@ export function buildInventoryReports(params: {
 
   // Shortages & surpluses
   const approvedCounts = counts.filter(
-    (c) => c.status === 'approved' && (c.approvedAtMs ?? c.startedAtMs) >= fromMs && (c.approvedAtMs ?? c.startedAtMs) <= toMs
+    (c) =>
+      c.status === 'approved' &&
+      (selectedBranchId === ALL_BRANCHES_ID || (c.branchId || DEFAULT_MAIN_BRANCH_ID) === selectedBranchId) &&
+      (c.approvedAtMs ?? c.startedAtMs) >= fromMs &&
+      (c.approvedAtMs ?? c.startedAtMs) <= toMs
   );
   const countSessionShortageUnits = approvedCounts.reduce((s, c) => s + c.totalShortage, 0);
   const countSessionSurplusUnits = approvedCounts.reduce((s, c) => s + c.totalSurplus, 0);
@@ -298,6 +410,7 @@ export function buildInventoryReports(params: {
     fastMovingModels,
     slowMovingModels,
     byCategory,
+    byBranch,
     byModel,
     byColor,
     shortages: {
