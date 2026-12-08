@@ -169,7 +169,7 @@ function MidoOpticsApp() {
     }
   }, [theme]);
 
-  // Listen to hash routing
+  // Listen to hash & history routing
   useEffect(() => {
     const onHashChange = () => {
       const nextRoute = parseHashRoute(window.location.hash);
@@ -184,7 +184,11 @@ function MidoOpticsApp() {
       setOrderModalCustomerId(null);
     };
     window.addEventListener('hashchange', onHashChange);
-    return () => window.removeEventListener('hashchange', onHashChange);
+    window.addEventListener('popstate', onHashChange);
+    return () => {
+      window.removeEventListener('hashchange', onHashChange);
+      window.removeEventListener('popstate', onHashChange);
+    };
   }, []);
 
   const showToast = useCallback((msg: string) => {

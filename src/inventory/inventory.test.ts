@@ -38,6 +38,12 @@ import {
   computeSaleDeduction,
   computeSaleRestore,
 } from './lib/saleIntegration';
+import {
+  buildAppUrl,
+  normalizeAppPath,
+  resolveAppSurface,
+  resolveBasePathPrefix,
+} from '../lib/appNavigation';
 
 function makeDefaultCategories(): InvCategory[] {
   return DEFAULT_INVENTORY_CATEGORIES.map((c) => ({
@@ -588,4 +594,22 @@ test('invoice sale lifecycle: deduct on delivery once, block negative stock, res
   });
   assert.equal(unlinkedRes.applied, false);
   assert.equal(unlinkedRes.newMovements.length, 0);
+});
+
+test('appNavigation resolves standalone inventory, operations, storefront, and tracker routes cleanly', () => {
+  assert.equal(resolveAppSurface('/inventory'), 'inventory');
+  assert.equal(resolveAppSurface('/inventory/products'), 'inventory');
+  assert.equal(resolveAppSurface('/MidoOpticWeb/inventory'), 'inventory');
+  assert.equal(resolveAppSurface('/', '#standalone-inventory'), 'inventory');
+
+  assert.equal(resolveAppSurface('/', '#inventory'), 'operations');
+  assert.equal(resolveAppSurface('/#inventory'), 'operations');
+  assert.equal(resolveAppSurface('/shop'), 'storefront');
+  assert.equal(resolveAppSurface('/track'), 'tracking');
+
+  assert.equal(resolveBasePathPrefix('/MidoOpticWeb/inventory'), '/MidoOpticWeb');
+  assert.equal(resolveBasePathPrefix('/'), '');
+  assert.equal(normalizeAppPath('/MidoOpticWeb/inventory'), '/inventory');
+  assert.equal(buildAppUrl('/inventory', '/'), '/inventory');
+  assert.equal(buildAppUrl('/#inventory', '/MidoOpticWeb/inventory'), '/MidoOpticWeb/#inventory');
 });

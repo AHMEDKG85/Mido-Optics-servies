@@ -6,6 +6,8 @@ export interface InvDictionary {
   portalSubtitle: string;
   backToOps: string;
   openStandalone: string;
+  copyStandaloneUrl: string;
+  standaloneLinkCopied: string;
   signInPrompt: string;
   localPreviewNotice: string;
   offlineMutationBlocked: string;
@@ -108,6 +110,8 @@ const AR: InvDictionary = {
   portalSubtitle: 'إدارة الشمبرات والعدسات، الباركود، الجرد الذكي، والمزامنة الفورية مع الفواتير',
   backToOps: 'العودة لإدارة المحل',
   openStandalone: 'فتح موقع المخزون المستقل',
+  copyStandaloneUrl: 'نسخ رابط البوابة',
+  standaloneLinkCopied: 'تم نسخ رابط موقع المخزون المستقل',
   signInPrompt: 'سجّل الدخول بحساب Google للمزامنة السحابية الفورية عبر الأجهزة',
   localPreviewNotice: 'وضع المعاينة المحلي: المزامنة السحابية تتفعل عند تسجيل الدخول بحساب Google الموثق',
   offlineMutationBlocked: 'تعديلات المخزون تتطلب الاتصال بالإنترنت لضمان دقة المعاملات ومنع التضارب.',
@@ -210,6 +214,8 @@ const EN: InvDictionary = {
   portalSubtitle: 'Optical frames stock, Code 128 barcodes, smart counting & live invoice sync',
   backToOps: 'Back to Store Ops',
   openStandalone: 'Open Standalone Inventory',
+  copyStandaloneUrl: 'Copy Portal Link',
+  standaloneLinkCopied: 'Standalone inventory link copied',
   signInPrompt: 'Sign in with Google for real-time cloud synchronization across devices',
   localPreviewNotice: 'Local preview mode: Cloud sync activates after signing in with verified Google account',
   offlineMutationBlocked: 'Inventory stock changes require an active internet connection for transactional safety.',

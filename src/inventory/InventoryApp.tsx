@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { ArrowRight, Glasses, LogIn, LogOut, Moon, Sun } from 'lucide-react';
+import { buildAppUrl, navigateAppInPlace } from '../lib/appNavigation';
 import { signInWithGoogle, signOutUser } from '../lib/firebase';
 import { InventoryShell } from './components/InventoryShell';
 import { useInventoryStore } from './hooks/useInventoryStore';
@@ -83,7 +84,13 @@ export function InventoryApp() {
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <a
-              href="/#inventory"
+              href={buildAppUrl('/#inventory')}
+              onClick={(e) => {
+                if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                  e.preventDefault();
+                  navigateAppInPlace('/#inventory');
+                }
+              }}
               aria-label={dict.backToOps}
               title={dict.backToOps}
               className="min-h-[38px] px-2.5 sm:px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#15232f] text-xs font-bold inline-flex items-center gap-1.5 hover:border-[#c9a24b]"

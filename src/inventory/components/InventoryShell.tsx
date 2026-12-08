@@ -5,6 +5,7 @@ import {
   BarChart3,
   Camera,
   ClipboardCheck,
+  Copy,
   ExternalLink,
   FileSpreadsheet,
   FolderCog,
@@ -19,6 +20,7 @@ import {
   Wifi,
   WifiOff,
 } from 'lucide-react';
+import { buildAppUrl, navigateAppInPlace } from '../../lib/appNavigation';
 import { InventoryStore } from '../hooks/useInventoryStore';
 import { getInvDict } from '../i18n';
 import { InvModel, InvSectionTab, InvVariant } from '../types';
@@ -185,23 +187,53 @@ export const InventoryShell: React.FC<InventoryShellProps> = ({ store, mode, onT
             </button>
 
             {mode === 'embedded' && (
-              <a
-                href="/inventory"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="min-h-[34px] px-3 rounded-xl border border-[#c9a24b] bg-[#fbf6ea] dark:bg-[#1f2c39] text-[#8f6c1e] dark:text-[#e8cf8b] text-xs font-bold inline-flex items-center gap-1.5"
-              >
-                <ExternalLink className="w-3.5 h-3.5" />
-                <span>{dict.openStandalone}</span>
-              </a>
+              <>
+                <a
+                  href={buildAppUrl('/inventory')}
+                  onClick={(e) => {
+                    if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                      e.preventDefault();
+                      navigateAppInPlace('/inventory');
+                    }
+                  }}
+                  className="min-h-[34px] px-3 rounded-xl border border-[#c9a24b] bg-[#fbf6ea] dark:bg-[#1f2c39] text-[#8f6c1e] dark:text-[#e8cf8b] text-xs font-bold inline-flex items-center gap-1.5 hover:border-[#a8832f]"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>{dict.openStandalone}</span>
+                </a>
+                <button
+                  type="button"
+                  title={dict.copyStandaloneUrl}
+                  aria-label={dict.copyStandaloneUrl}
+                  onClick={async () => {
+                    const url = `${window.location.origin}${buildAppUrl('/inventory')}`;
+                    try {
+                      await navigator.clipboard.writeText(url);
+                      onToast(dict.standaloneLinkCopied);
+                    } catch {
+                      onToast(url);
+                    }
+                  }}
+                  className="min-h-[34px] w-[34px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0d1722] text-slate-600 dark:text-slate-300 grid place-items-center cursor-pointer hover:border-[#c9a24b]"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                </button>
+              </>
             )}
           </div>
         </div>
 
-        {/* Local Preview Notice or Offline Warning */}
+        {/* Local Preview Notice, Sync Warning, or Offline Warning */}
         {!store.isCloudActive && (
           <p className="text-xs rounded-xl border border-amber-200 dark:border-amber-800/70 bg-[#fbf6ea] dark:bg-[#1a2936] text-[#8f6c1e] dark:text-[#e8cf8b] px-3 py-2">
             {dict.localPreviewNotice}
+          </p>
+        )}
+
+        {store.isCloudActive && store.syncError && (
+          <p className="text-xs rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-200 px-3 py-2 flex items-center gap-2 font-semibold">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>{store.syncError}</span>
           </p>
         )}
 

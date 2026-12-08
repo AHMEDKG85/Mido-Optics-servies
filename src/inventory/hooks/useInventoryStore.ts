@@ -275,7 +275,14 @@ export function useInventoryStore(source: InvSource) {
     };
 
     const handleErr = (label: string) => (err: Error) => {
-      setSyncError(`${label}: ${err.message}`);
+      const rawMsg = err.message || '';
+      if (/permission-denied|Missing or insufficient permissions/i.test(rawMsg)) {
+        setSyncError(
+          'تعذر الوصول السحابي لمجموعات المخزون (يرجى التأكد من نشر قواعد firestore.rules الجديدة في مشروع Firebase).'
+        );
+      } else {
+        setSyncError(`${label}: ${rawMsg}`);
+      }
     };
 
     unsubs.push(
