@@ -420,11 +420,36 @@ function MidoOpticsApp() {
     setFormOpen(true);
   };
 
-  const handleSaveCustomer = (input: CustomerInput, inventoryLines?: InvSaleLine[]) => {
-    const { record, isNew } = store.saveCustomer(input);
+  const handleSaveCustomer = async (
+    input: CustomerInput,
+    inventoryLines?: InvSaleLine[],
+    options?: { confirmSaleNow?: boolean }
+  ) => {
+    const confirmNow = Boolean(options?.confirmSaleNow && inventoryLines && inventoryLines.length > 0);
+    const { record, isNew } = store.saveCustomer({
+      ...input,
+      ...(confirmNow ? { confirmDelivered: true } : {}),
+    });
+    let saleResultMsg = '';
+
     if (inventoryLines !== undefined) {
-      void inventoryStore.upsertSaleLink(record.id, inventoryLines).catch(() => {});
+      try {
+        await inventoryStore.upsertSaleLink(record.id, inventoryLines);
+        if (confirmNow) {
+          const deductRes = await inventoryStore.deductSaleForCustomer(record.id);
+          if (deductRes.status === 'deducted') {
+            saleResultMsg = 'تم تأكيد البيع وخصم النظارة من المخزون تلقائياً';
+          } else if (deductRes.status === 'shortfall' && deductRes.message) {
+            saleResultMsg = deductRes.message;
+          } else if (deductRes.status === 'queued' && deductRes.message) {
+            saleResultMsg = deductRes.message;
+          }
+        }
+      } catch (err) {
+        saleResultMsg = err instanceof Error ? err.message : 'تعذر تحديث ربط المخزون';
+      }
     }
+
     setFormOpen(false);
     setEditingCustomer(null);
     setPreselectedVariantForNewCustomer(null);
@@ -433,7 +458,10 @@ function MidoOpticsApp() {
       if (store.settings.autoWhatsApp) {
         prepareWhatsAppDispatch(record, { autoDownloadImage: true, copyImage: true });
         navigate('orders');
-        showToast('تم حفظ العميل وتنزيل صورة الوصل وتجهيزها للإرسال مع رابط المتابعة');
+        showToast(
+          saleResultMsg ||
+            'تم حفظ العميل وتنزيل صورة الوصل وتجهيزها للإرسال مع رابط المتابعة'
+        );
       } else {
         const trackingUrl = resolveCustomerTrackingUrl({
           origin: window.location.origin,
@@ -453,10 +481,12 @@ function MidoOpticsApp() {
           })
           .catch(() => {});
         setOrderModalCustomerId(record.id);
-        showToast('تم حفظ العميل وتنزيل صورة الفاتورة (PNG) على جهازك');
+        showToast(
+          saleResultMsg || 'تم حفظ العميل وتنزيل صورة الفاتورة (PNG) على جهازك'
+        );
       }
     } else {
-      showToast('تم حفظ التعديلات بنجاح');
+      showToast(saleResultMsg || 'تم حفظ التعديلات بنجاح');
     }
   };
 
@@ -1311,11 +1341,13 @@ function MidoOpticsApp() {
           lensInventory={lensBridge.inventory}
           priceItems={store.priceItems}
           inventoryVariants={inventoryStore.activeVariants}
+          inventoryModels={inventoryStore.activeModels}
           inventoryImages={inventoryStore.imageMap}
           existingSaleLink={
             editingCustomer ? saleLinksByCustomerId.get(editingCustomer.id) : undefined
           }
           initialInventoryVariant={preselectedVariantForNewCustomer}
+          onLookupBarcode={inventoryStore.lookupVariantByBarcode}
           onOpenPriceList={() => {
             setFormOpen(false);
             setEditingCustomer(null);

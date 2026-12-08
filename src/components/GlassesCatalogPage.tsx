@@ -2,7 +2,6 @@ import React, { useMemo, useState } from 'react';
 import {
   Barcode,
   Copy,
-  FolderGit2,
   Glasses,
   Minus,
   Plus,
@@ -12,7 +11,6 @@ import {
   UserPlus,
 } from 'lucide-react';
 import { InventoryStore } from '../inventory/hooks/useInventoryStore';
-import { GitHubImportView } from '../inventory/components/GitHubImportView';
 import { searchInventoryVariants } from '../inventory/lib/search';
 import { InvModel, InvVariant } from '../inventory/types';
 
@@ -29,9 +27,6 @@ export const GlassesCatalogPage: React.FC<GlassesCatalogPageProps> = ({
   onCreateOrderForVariant,
   onToast,
 }) => {
-  const [showGitHubImporter, setShowGitHubImporter] = useState(
-    () => store.activeModels.length === 0
-  );
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategoryId, setSelectedCategoryId] = useState<string>('all');
   const [stockFilter, setStockFilter] = useState<'all' | 'in_stock' | 'low' | 'out'>('all');
@@ -143,26 +138,11 @@ export const GlassesCatalogPage: React.FC<GlassesCatalogPageProps> = ({
               كتالوج ومخزون النظارات
             </h1>
             <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300">
-              استورد مخزون النظارات مباشرة من مستودع GitHub وتصفّح جميع الموديلات والألوان المتوفرة والباركود مع الربط الفوري بالفواتير.
+              تصفّح جميع الموديلات والألوان المتوفرة والباركود مع الربط الفوري بالفواتير.
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setShowGitHubImporter((prev) => !prev)}
-              className={`min-h-[42px] px-4 py-2 rounded-xl text-xs sm:text-sm font-bold inline-flex items-center gap-2 cursor-pointer transition-all ${
-                showGitHubImporter
-                  ? 'border border-[#c9a24b] bg-[#fbf6ea] dark:bg-[#1f2c39] text-[#8f6c1e] dark:text-[#e8cf8b]'
-                  : 'bg-gradient-to-br from-[#d9b65c] to-[#a8832f] text-white shadow-sm'
-              }`}
-            >
-              <FolderGit2 className="w-4 h-4" />
-              <span>
-                {showGitHubImporter ? 'إخفاء أداة استيراد GitHub' : 'استيراد من مستودع GitHub'}
-              </span>
-            </button>
-
             <button
               type="button"
               onClick={onOpenInventory}
@@ -202,21 +182,6 @@ export const GlassesCatalogPage: React.FC<GlassesCatalogPageProps> = ({
           </div>
         </div>
       </div>
-
-      {/* GitHub Repository Import Drawer */}
-      {showGitHubImporter && (
-        <GitHubImportView
-          lang={store.settings.language}
-          categories={store.categories}
-          models={store.models}
-          variants={store.variants}
-          defaultThreshold={store.settings.defaultLowStockThreshold}
-          onImportValidRows={store.importValidatedExcelRows}
-          onRestoreBackupPayload={store.restoreFromBackupPayload}
-          onImportSuccess={() => setShowGitHubImporter(false)}
-          onToast={onToast}
-        />
-      )}
 
       {/* Search, Stock Filter & Categories Bar */}
       <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#15232f] p-4 space-y-3">
@@ -306,19 +271,9 @@ export const GlassesCatalogPage: React.FC<GlassesCatalogPageProps> = ({
           </h2>
           <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 max-w-md mx-auto">
             {activeModels.length === 0
-              ? 'استخدم أداة استيراد GitHub أعلاه لجلب كتالوج النظارات من المستودع، أو أضف موديلات جديدة من قسم المخزون.'
+              ? 'أضف موديلات جديدة من قسم المخزون لعرضها هنا.'
               : 'جرّب تغيير التصنيف أو البحث بكلمة أخرى أو مسح الفلاتر.'}
           </p>
-          {!showGitHubImporter && activeModels.length === 0 && (
-            <button
-              type="button"
-              onClick={() => setShowGitHubImporter(true)}
-              className="min-h-[42px] px-4 py-2 rounded-xl bg-gradient-to-br from-[#d9b65c] to-[#a8832f] text-white text-xs sm:text-sm font-bold inline-flex items-center gap-2 cursor-pointer"
-            >
-              <FolderGit2 className="w-4 h-4" />
-              <span>فتح أداة الاستيراد من GitHub</span>
-            </button>
-          )}
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">

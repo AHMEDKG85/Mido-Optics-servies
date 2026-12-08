@@ -1,11 +1,14 @@
 import {
   doc,
   getDoc,
+  getDocs,
+  query,
   runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
   deleteDoc,
+  where,
   writeBatch,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
@@ -39,6 +42,7 @@ import {
 import {
   generateInvId,
   INV_COLLECTIONS,
+  invCol,
   invCountItemDoc,
   invDoc,
   makeBarcodeCounterId,
@@ -49,6 +53,10 @@ import {
   buildSaleOutMovementId,
   buildSaleRestoreMovementId,
 } from './saleIntegration';
+import {
+  findActiveVariantByBarcodeOrSku,
+  normalizeBarcodeQuery,
+} from './barcodeSaleLookup';
 
 export async function ensureDefaultCategoriesInFirestore(
   ownerId: string,
@@ -1544,6 +1552,78 @@ export async function cancelCountSessionInFirestore(sessionId: string): Promise<
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, INV_COLLECTIONS.counts);
+  }
+}
+
+async function resolveFirestoreVariantImageUrl(variant: InvVariant): Promise<string> {
+  try {
+    if (variant.imageId) {
+      const imgSnap = await getDoc(invDoc('images', variant.imageId));
+      if (imgSnap.exists()) {
+        const dataUrl = (imgSnap.data() as InvImage).dataUrl;
+        if (dataUrl) return dataUrl;
+      }
+    }
+    if (variant.modelId) {
+      const modelSnap = await getDoc(invDoc('models', variant.modelId));
+      if (modelSnap.exists()) {
+        const model = modelSnap.data() as InvModel;
+        if (model.imageId) {
+          const modelImgSnap = await getDoc(invDoc('images', model.imageId));
+          if (modelImgSnap.exists()) {
+            return (modelImgSnap.data() as InvImage).dataUrl || '';
+          }
+        }
+      }
+    }
+  } catch {
+    // Ignore image fetch errors so product lookup still succeeds
+  }
+  return '';
+}
+
+export async function lookupActiveVariantByBarcodeInFirestore(params: {
+  ownerId: string;
+  rawCode: string;
+}): Promise<{ variant: InvVariant; imageUrl: string } | null> {
+  const clean = normalizeBarcodeQuery(params.rawCode);
+  if (!clean || !params.ownerId) return null;
+
+  try {
+    if (/^[a-zA-Z0-9_-]{1,128}$/.test(clean)) {
+      try {
+        const barcodeSnap = await getDoc(invDoc('barcodes', clean));
+        if (barcodeSnap.exists()) {
+          const data = barcodeSnap.data() as { ownerId?: string; variantId?: string };
+          if (data.ownerId === params.ownerId && data.variantId) {
+            const varSnap = await getDoc(invDoc('variants', data.variantId));
+            if (varSnap.exists()) {
+              const variant = varSnap.data() as InvVariant;
+              if (variant.status === 'active') {
+                const imageUrl = await resolveFirestoreVariantImageUrl(variant);
+                return { variant, imageUrl };
+              }
+            }
+          }
+        }
+      } catch {
+        // Ignore direct barcode lookup errors (e.g., doc owned by another user) and fall back to owner query
+      }
+    }
+
+    const q = query(
+      invCol('variants'),
+      where('ownerId', '==', params.ownerId),
+      where('status', '==', 'active')
+    );
+    const snap = await getDocs(q);
+    const activeVariants = snap.docs.map((d) => d.data() as InvVariant);
+    const matched = findActiveVariantByBarcodeOrSku(clean, activeVariants);
+    if (!matched) return null;
+    const imageUrl = await resolveFirestoreVariantImageUrl(matched);
+    return { variant: matched, imageUrl };
+  } catch {
+    return null;
   }
 }
 

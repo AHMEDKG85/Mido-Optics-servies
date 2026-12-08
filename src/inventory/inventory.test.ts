@@ -48,6 +48,15 @@ import {
   rankGitHubInventoryFiles,
   sanitizeGitHubRelativePath,
 } from './lib/githubImport';
+import {
+  addScannedVariantLine,
+  findActiveVariantByBarcodeOrSku,
+  normalizeBarcodeQuery,
+  removeSelectedLine,
+  resolveVariantImageUrl,
+  summarizeSelectedProducts,
+  updateSelectedLineQty,
+} from './lib/barcodeSaleLookup';
 
 function makeDefaultCategories(): InvCategory[] {
   return DEFAULT_INVENTORY_CATEGORIES.map((c) => ({
@@ -701,4 +710,106 @@ test('GitHub catalog ranking, JSON/CSV/backup parsing, and import validation map
   `);
   assert.equal(catsFromTs.length, 2);
   assert.equal(catsFromTs[0].nameAr, 'فاشون معدن');
+});
+
+test('barcode scanner lookup resolves product + model image, prevents duplicate accidental scans, supports multi-product totals, and respects stock caps', () => {
+  const { model, variants } = makeFashion205Fixture();
+  const modelWithImg: InvModel = { ...model, imageId: 'img_model_205' };
+  const black: InvVariant = { ...variants[0], imageId: 'img_var_black' }; // qty 10, price 950, MO00000001
+  const brown: InvVariant = { ...variants[1] }; // no variant imageId -> falls back to modelWithImg, qty 6, price 950, MO00000002
+  const outOfStock: InvVariant = {
+    ...variants[2],
+    qty: 0,
+    barcode: 'MO00000003',
+  };
+  const trashed: InvVariant = {
+    ...variants[0],
+    id: 'var_trashed',
+    barcode: 'MO00000099',
+    status: 'trashed',
+  };
+
+  const images = new Map<string, string>([
+    ['img_model_205', 'data:image/png;base64,MODELIMG'],
+    ['img_var_black', 'data:image/png;base64,BLACKIMG'],
+  ]);
+
+  // Arabic numerals and whitespace normalization
+  assert.equal(normalizeBarcodeQuery('  mo٠000000١  '), 'MO00000001');
+
+  // Lookup by barcode & SKU & ignore trashed
+  const foundBlack = findActiveVariantByBarcodeOrSku('mo00000001', [
+    black,
+    brown,
+    outOfStock,
+    trashed,
+  ]);
+  assert.equal(foundBlack?.id, black.id);
+  assert.equal(findActiveVariantByBarcodeOrSku('MO00000099', [black, trashed]), null);
+  assert.equal(findActiveVariantByBarcodeOrSku('DOESNOTEXIST', [black, brown]), null);
+
+  // Image resolution: variant image first, model fallback second
+  assert.equal(
+    resolveVariantImageUrl(black, [modelWithImg], images),
+    'data:image/png;base64,BLACKIMG'
+  );
+  assert.equal(
+    resolveVariantImageUrl(brown, [modelWithImg], images),
+    'data:image/png;base64,MODELIMG'
+  );
+
+  // Add first scanned product
+  const add1 = addScannedVariantLine(
+    [],
+    black,
+    resolveVariantImageUrl(black, [modelWithImg], images)
+  );
+  assert.equal(add1.status, 'added');
+  assert.equal(add1.nextLines.length, 1);
+
+  // Duplicate accidental scan of the exact same barcode MUST NOT duplicate or auto-increment qty
+  const dupScan = addScannedVariantLine(
+    add1.nextLines,
+    black,
+    resolveVariantImageUrl(black, [modelWithImg], images)
+  );
+  assert.equal(dupScan.status, 'duplicate');
+  assert.equal(dupScan.nextLines.length, 1);
+  assert.equal(dupScan.nextLines[0].qty, 1);
+
+  // Out-of-stock product is blocked cleanly
+  const oosScan = addScannedVariantLine(add1.nextLines, outOfStock, '');
+  assert.equal(oosScan.status, 'out_of_stock');
+  assert.equal(oosScan.nextLines.length, 1);
+
+  // Add second distinct product (Brown)
+  const add2 = addScannedVariantLine(
+    add1.nextLines,
+    brown,
+    resolveVariantImageUrl(brown, [modelWithImg], images)
+  );
+  assert.equal(add2.status, 'added');
+  assert.equal(add2.nextLines.length, 2);
+
+  // Multi-product automatic total calculation
+  const summary2 = summarizeSelectedProducts(add2.nextLines);
+  assert.equal(summary2.framePriceTotal, 1900);
+  assert.equal(summary2.totalUnits, 2);
+  assert.equal(summary2.primaryImageUrl, 'data:image/png;base64,BLACKIMG');
+  assert.match(summary2.frameLabel, /FASHION 205 \(Black\)/);
+  assert.match(summary2.frameLabel, /FASHION 205 \(Brown\)/);
+
+  // Explicit qty increment + cap at available stock (6 for brown)
+  const incBrown = updateSelectedLineQty(add2.nextLines, brown.id, 2);
+  assert.equal(summarizeSelectedProducts(incBrown.nextLines).framePriceTotal, 2850);
+  const exceedStock = updateSelectedLineQty(incBrown.nextLines, brown.id, 99);
+  assert.ok(exceedStock.cappedMessage);
+  assert.equal(exceedStock.nextLines.find((l) => l.variant.id === brown.id)?.qty, 2);
+
+  // Remove first product cleanly updates total & primary image
+  const afterRemove = removeSelectedLine(incBrown.nextLines, black.id);
+  const summaryAfter = summarizeSelectedProducts(afterRemove);
+  assert.equal(afterRemove.length, 1);
+  assert.equal(summaryAfter.framePriceTotal, 1900);
+  assert.equal(summaryAfter.primaryImageUrl, 'data:image/png;base64,MODELIMG');
 });

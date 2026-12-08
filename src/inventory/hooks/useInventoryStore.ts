@@ -50,6 +50,7 @@ import {
   createCountSessionInFirestore,
   createModelWithVariantsTx,
   ensureDefaultCategoriesInFirestore,
+  lookupActiveVariantByBarcodeInFirestore,
   moveModelsCategoryInFirestore,
   permanentlyDeleteCategoryInFirestore,
   permanentlyDeleteModelInFirestore,
@@ -66,6 +67,10 @@ import {
   updateVariantInFirestore,
   upsertSaleLinkInFirestore,
 } from '../lib/inventoryOps';
+import {
+  findActiveVariantByBarcodeOrSku,
+  resolveVariantImageUrl,
+} from '../lib/barcodeSaleLookup';
 import {
   computeSaleDeduction,
   computeSaleRestore,
@@ -1770,6 +1775,23 @@ export function useInventoryStore(source: InvSource) {
   );
 
   // --- Sales Invoice Integration ---
+  const lookupVariantByBarcode = useCallback(
+    async (rawCode: string): Promise<{ variant: InvVariant; imageUrl: string } | null> => {
+      const localMatch = findActiveVariantByBarcodeOrSku(rawCode, activeVariants);
+      if (localMatch) {
+        return {
+          variant: localMatch,
+          imageUrl: resolveVariantImageUrl(localMatch, activeModels, imageMap),
+        };
+      }
+      if (isCloudActive && isOnline && ownerId && ownerId !== 'local') {
+        return lookupActiveVariantByBarcodeInFirestore({ ownerId, rawCode });
+      }
+      return null;
+    },
+    [activeModels, activeVariants, imageMap, isCloudActive, isOnline, ownerId]
+  );
+
   const getSaleLinkForCustomer = useCallback(
     (customerId: string): InvSaleLink | undefined =>
       saleLinks.find((l) => l.customerId === customerId),
@@ -1850,12 +1872,13 @@ export function useInventoryStore(source: InvSource) {
         return applySaleDeductionTx({ customerId, source });
       }
 
-      const link = localState.saleLinks.find((l) => l.customerId === customerId);
+      const curLocal = localStateRef.current;
+      const link = curLocal.saleLinks.find((l) => l.customerId === customerId);
       if (!link) return { status: 'no_link' };
       const res = computeSaleDeduction({
         link,
-        variants: localState.variants,
-        existingMovements: localState.movements,
+        variants: curLocal.variants,
+        existingMovements: curLocal.movements,
         source,
       });
 
@@ -1877,7 +1900,7 @@ export function useInventoryStore(source: InvSource) {
       }));
       return { status: 'deducted' };
     },
-    [commitLocalState, isCloudActive, isOnline, localState.movements, localState.saleLinks, localState.variants, queueSaleOutboxJob, source]
+    [commitLocalState, isCloudActive, isOnline, queueSaleOutboxJob, source]
   );
 
   const cancelSaleForCustomer = useCallback(
@@ -1893,12 +1916,13 @@ export function useInventoryStore(source: InvSource) {
         return applySaleRestoreTx({ customerId, source, cancelReason });
       }
 
-      const link = localState.saleLinks.find((l) => l.customerId === customerId);
+      const curLocal = localStateRef.current;
+      const link = curLocal.saleLinks.find((l) => l.customerId === customerId);
       if (!link) return { status: 'no_link' };
       const res = computeSaleRestore({
         link,
-        variants: localState.variants,
-        existingMovements: localState.movements,
+        variants: curLocal.variants,
+        existingMovements: curLocal.movements,
         source,
         cancelReason,
       });
@@ -1913,7 +1937,7 @@ export function useInventoryStore(source: InvSource) {
       }));
       return { status: res.newMovements.length > 0 ? 'restored' : 'cancelled_pending' };
     },
-    [commitLocalState, isCloudActive, isOnline, localState.movements, localState.saleLinks, localState.variants, queueSaleOutboxJob, source]
+    [commitLocalState, isCloudActive, isOnline, queueSaleOutboxJob, source]
   );
 
   // Flush queued sale outbox when online & cloud-active
@@ -2004,6 +2028,7 @@ export function useInventoryStore(source: InvSource) {
     createBackup,
     restoreFromBackupPayload,
     updateSettings,
+    lookupVariantByBarcode,
     getSaleLinkForCustomer,
     upsertSaleLink,
     deductSaleForCustomer,

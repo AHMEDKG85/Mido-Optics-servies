@@ -155,8 +155,19 @@ export async function renderThermalReceiptCanvas(params: {
     if (usageLabel) {
       drawKeyValueRow('نوع الاستخدام:', usageLabel, true);
     }
-    drawKeyValueRow('الشمبر:', customer.frame || '—');
-    drawKeyValueRow('العدسات:', customer.lens || '—');
+    if (Array.isArray(customer.invoiceItems) && customer.invoiceItems.length > 0) {
+      customer.invoiceItems.forEach((item, idx) => {
+        const itemUsage = item.usageType ? ` (${USAGE_TYPE_LABELS[item.usageType]})` : '';
+        const itemQty = item.qty > 1 ? ` ×${item.qty}` : '';
+        drawKeyValueRow(
+          `نظارة ${idx + 1}${itemUsage}:`,
+          `${item.frame || 'شمبر'}${item.lens ? ` / ${item.lens}` : ''}${itemQty}`
+        );
+      });
+    } else {
+      drawKeyValueRow('الشمبر:', customer.frame || '—');
+      drawKeyValueRow('العدسات:', customer.lens || '—');
+    }
     if (customer.pickupDate) {
       drawKeyValueRow('موعد الاستلام:', formatArabicPickupDate(customer.pickupDate));
     }
@@ -165,50 +176,71 @@ export async function renderThermalReceiptCanvas(params: {
     y += 18;
     drawDashedLine(y);
 
-    // Eye table
-    y += 26;
-    ctx.direction = 'rtl';
-    ctx.textAlign = 'center';
-    ctx.fillStyle = '#000000';
-    ctx.font = `bold ${isCompact ? 15 : 18}px "Cairo", "Segoe UI", Tahoma, sans-serif`;
-    ctx.fillText('مقاس النظر (R / L)', width / 2, y);
+    const drawRxGrid = (title: string, rightEye: string[], leftEye: string[]) => {
+      y += 26;
+      ctx.direction = 'rtl';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#000000';
+      ctx.font = `bold ${isCompact ? 15 : 18}px "Cairo", "Segoe UI", Tahoma, sans-serif`;
+      ctx.fillText(title, width / 2, y);
 
-    y += 12;
-    const colW = innerW / 4;
-    const rowH = isCompact ? 32 : 36;
-    ctx.strokeStyle = '#0f172a';
-    ctx.lineWidth = 1.5;
-    ctx.strokeRect(pad, y, innerW, rowH * 3);
+      y += 12;
+      const colW = innerW / 4;
+      const rowH = isCompact ? 32 : 36;
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(pad, y, innerW, rowH * 3);
 
-    ctx.fillStyle = '#f1f5f9';
-    ctx.fillRect(pad + 1, y + 1, innerW - 2, rowH - 1);
+      ctx.fillStyle = '#f1f5f9';
+      ctx.fillRect(pad + 1, y + 1, innerW - 2, rowH - 1);
 
-    ctx.direction = 'ltr';
-    ctx.fillStyle = '#000000';
-    ctx.font = `bold ${isCompact ? 13 : 16}px monospace`;
-    ['EYE', 'SPH', 'CYL', 'AXIS'].forEach((h, i) => {
-      ctx.fillText(h, pad + colW * i + colW / 2, y + (isCompact ? 21 : 24));
-    });
-
-    [
-      ['R', customer.r],
-      ['L', customer.l],
-    ].forEach(([lbl, vals], rIdx) => {
-      const ry = y + rowH * (rIdx + 1);
-      ctx.beginPath();
-      ctx.moveTo(pad, ry);
-      ctx.lineTo(pad + innerW, ry);
-      ctx.stroke();
-
-      ctx.font = `bold ${isCompact ? 14 : 17}px monospace`;
-      ctx.fillText(String(lbl), pad + colW / 2, ry + (isCompact ? 21 : 24));
-      (vals as string[]).forEach((v, cIdx) => {
-        ctx.font = `600 ${isCompact ? 14 : 17}px monospace`;
-        ctx.fillText(v || '-', pad + colW * (cIdx + 1) + colW / 2, ry + (isCompact ? 21 : 24));
+      ctx.direction = 'ltr';
+      ctx.fillStyle = '#000000';
+      ctx.font = `bold ${isCompact ? 13 : 16}px monospace`;
+      ['EYE', 'SPH', 'CYL', 'AXIS'].forEach((h, i) => {
+        ctx.fillText(h, pad + colW * i + colW / 2, y + (isCompact ? 21 : 24));
       });
-    });
 
-    y += rowH * 3;
+      [
+        ['R', rightEye],
+        ['L', leftEye],
+      ].forEach(([lbl, vals], rIdx) => {
+        const ry = y + rowH * (rIdx + 1);
+        ctx.beginPath();
+        ctx.moveTo(pad, ry);
+        ctx.lineTo(pad + innerW, ry);
+        ctx.stroke();
+
+        ctx.font = `bold ${isCompact ? 14 : 17}px monospace`;
+        ctx.fillText(String(lbl), pad + colW / 2, ry + (isCompact ? 21 : 24));
+        (vals as string[]).forEach((v, cIdx) => {
+          ctx.font = `600 ${isCompact ? 14 : 17}px monospace`;
+          ctx.fillText(v || '-', pad + colW * (cIdx + 1) + colW / 2, ry + (isCompact ? 21 : 24));
+        });
+      });
+
+      y += rowH * 3;
+    };
+
+    const hasDualReading =
+      customer.usageType === 'distance_reading' ||
+      (Array.isArray(customer.readingR) && customer.readingR.some((v) => v && v !== '-')) ||
+      (Array.isArray(customer.readingL) && customer.readingL.some((v) => v && v !== '-'));
+
+    drawRxGrid(
+      hasDualReading ? 'مقاس المسافات (R / L)' : 'مقاس النظر (R / L)',
+      customer.r,
+      customer.l
+    );
+
+    if (hasDualReading) {
+      drawRxGrid(
+        'مقاس القراءة (R / L)',
+        customer.readingR || ['-', '-', '-'],
+        customer.readingL || ['-', '-', '-']
+      );
+    }
+
     if (customer.add || customer.ipd) {
       y += 26;
       ctx.direction = 'ltr';

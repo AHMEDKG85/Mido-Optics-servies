@@ -13,6 +13,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  getFirestore,
   initializeFirestore,
   onSnapshot,
   query,
@@ -83,11 +84,17 @@ function getOrInitStorefrontApp(): FirebaseApp {
 
 const storefrontApp = getOrInitStorefrontApp();
 export const storefrontAuth = getAuth(storefrontApp);
-export const storefrontDb: Firestore = initializeFirestore(
-  storefrontApp,
-  { experimentalAutoDetectLongPolling: true },
-  STOREFRONT_DATABASE_ID
-);
+let storefrontFirestoreInstance: Firestore;
+try {
+  storefrontFirestoreInstance = initializeFirestore(
+    storefrontApp,
+    { experimentalForceLongPolling: true },
+    STOREFRONT_DATABASE_ID
+  );
+} catch {
+  storefrontFirestoreInstance = getFirestore(storefrontApp, STOREFRONT_DATABASE_ID);
+}
+export const storefrontDb: Firestore = storefrontFirestoreInstance;
 
 const storefrontProvider = new GoogleAuthProvider();
 storefrontProvider.setCustomParameters({ prompt: 'select_account' });

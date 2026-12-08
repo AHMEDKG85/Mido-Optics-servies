@@ -1005,6 +1005,13 @@ test('classifyFirestoreSyncError identifies unverified email, permission-denied,
   assert.equal(offline.code, 'unavailable');
   assert.match(offline.diagnosis, /محلياً/);
 
+  const backendTimeout = classifyFirestoreSyncError(
+    { message: '@firebase/firestore: Firestore (13.4.0): Could not reach Cloud Firestore backend. Backend didn\'t respond within 10 seconds.' },
+    true
+  );
+  assert.equal(backendTimeout.code, 'unavailable');
+  assert.match(backendTimeout.diagnosis, /محلياً/);
+
   const tooLarge = classifyFirestoreSyncError({ code: 'invalid-argument', message: 'exceeds the maximum size' }, true);
   assert.equal(tooLarge.code, 'invalid-argument');
   assert.match(tooLarge.diagnosis, /حجم الصورة/);

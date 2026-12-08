@@ -1,16 +1,38 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Calendar, Camera, Check, Glasses, KeyRound, Minus, Package, Phone, Plus, RefreshCw, Tag, Trash2, User, X } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  Barcode,
+  Calendar,
+  Camera,
+  Check,
+  CheckCircle2,
+  Glasses,
+  Loader2,
+  Minus,
+  Phone,
+  Plus,
+  ScanBarcode,
+  Tag,
+  Trash2,
+  User,
+  X,
+} from 'lucide-react';
 import { CustomerRecord, LensInventorySnapshot, PriceItem, UsageType } from '../types/optics';
 import { CustomerInput } from '../hooks/useOpticsStore';
-import { InvSaleLine, InvSaleLink, InvVariant } from '../inventory/types';
+import { InvModel, InvSaleLine, InvSaleLink, InvVariant } from '../inventory/types';
 import { buildSaleLinesFromVariantSelection } from '../inventory/lib/saleIntegration';
+import {
+  addScannedVariantLine,
+  findActiveVariantByBarcodeOrSku,
+  normalizeBarcodeQuery,
+  removeSelectedLine,
+  resolveVariantImageUrl,
+  SelectedSaleProductLine,
+  summarizeSelectedProducts,
+  updateSelectedLineQty,
+} from '../inventory/lib/barcodeSaleLookup';
 import { BarcodeScannerModal } from '../inventory/components/BarcodeScannerModal';
 import { compressFramePhotoFile } from '../utils/image';
-import {
-  deriveTrackingCode,
-  generateTrackingPin,
-  sanitizeTrackingPin,
-} from '../utils/trackingSync';
 import {
   calculateAutoTotal,
   calculateRemaining,
@@ -24,12 +46,18 @@ interface CustomerFormModalProps {
   lensInventory: LensInventorySnapshot | null;
   priceItems: PriceItem[];
   inventoryVariants?: InvVariant[];
+  inventoryModels?: InvModel[];
   inventoryImages?: Map<string, string>;
   existingSaleLink?: InvSaleLink;
   initialInventoryVariant?: InvVariant | null;
+  onLookupBarcode?: (code: string) => Promise<{ variant: InvVariant; imageUrl: string } | null>;
   onOpenPriceList?: () => void;
   onClose: () => void;
-  onSave: (input: CustomerInput, inventoryLines?: InvSaleLine[]) => void;
+  onSave: (
+    input: CustomerInput,
+    inventoryLines?: InvSaleLine[],
+    options?: { confirmSaleNow?: boolean }
+  ) => void;
   onToast: (msg: string) => void;
 }
 
@@ -39,9 +67,11 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
   lensInventory,
   priceItems,
   inventoryVariants = [],
+  inventoryModels = [],
   inventoryImages,
   existingSaleLink,
   initialInventoryVariant,
+  onLookupBarcode,
   onOpenPriceList,
   onClose,
   onSave,
@@ -68,21 +98,43 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
   const [usageType, setUsageType] = useState<UsageType>('');
   const [clockText, setClockText] = useState('');
   const [photoFromPriceList, setPhotoFromPriceList] = useState(false);
-  const [trackingPin, setTrackingPin] = useState('');
-  const [selectedInvLines, setSelectedInvLines] = useState<Array<{ variant: InvVariant; qty: number }>>([]);
+  const [selectedInvLines, setSelectedInvLines] = useState<SelectedSaleProductLine[]>([]);
   const [invScannerOpen, setInvScannerOpen] = useState(false);
+  const [barcodeInput, setBarcodeInput] = useState('');
+  const [lookingUpBarcode, setLookingUpBarcode] = useState(false);
+  const [scanFeedback, setScanFeedback] = useState<{
+    kind: 'error' | 'warning' | 'success';
+    text: string;
+  } | null>(null);
+  const [confirmSaleNow, setConfirmSaleNow] = useState(false);
+
+  const barcodeInputRef = useRef<HTMLInputElement>(null);
+  const lastScanLockRef = useRef<{ code: string; atMs: number }>({ code: '', atMs: 0 });
+  const selectedInvLinesRef = useRef<SelectedSaleProductLine[]>(selectedInvLines);
+  selectedInvLinesRef.current = selectedInvLines;
 
   useEffect(() => {
     if (!isOpen) return;
     setPhotoFromPriceList(false);
     setInvScannerOpen(false);
+    setBarcodeInput('');
+    setLookingUpBarcode(false);
+    setScanFeedback(null);
+    setConfirmSaleNow(false);
+    lastScanLockRef.current = { code: '', atMs: 0 };
+
     if (existingSaleLink && existingSaleLink.lines.length > 0) {
       const restored = existingSaleLink.lines
         .map((line) => {
           const found = inventoryVariants.find((v) => v.id === line.variantId);
-          return found ? { variant: found, qty: line.qty } : null;
+          if (!found) return null;
+          return {
+            variant: found,
+            qty: line.qty,
+            imageUrl: resolveVariantImageUrl(found, inventoryModels, inventoryImages),
+          };
         })
-        .filter((x): x is { variant: InvVariant; qty: number } => x !== null);
+        .filter((x): x is SelectedSaleProductLine => x !== null);
       setSelectedInvLines(restored);
     } else {
       setSelectedInvLines([]);
@@ -115,7 +167,6 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
       setIpd(editingCustomer.ipd || '');
       setBirthday(editingCustomer.birthday || '');
       setUsageType(editingCustomer.usageType || '');
-      setTrackingPin(sanitizeTrackingPin(editingCustomer.trackingPin) || generateTrackingPin());
       setClockText(formatArabicDateTime(editingCustomer.date));
       return;
     }
@@ -123,19 +174,23 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
     setName('');
     setPhone('');
     if (initialInventoryVariant) {
-      const preLabel = `${initialInventoryVariant.modelName} (${initialInventoryVariant.colorName})`.slice(0, 120);
-      const prePrice = Number(initialInventoryVariant.price) || 0;
-      const prePriceStr = prePrice > 0 ? String(Math.round(prePrice * 100) / 100) : '';
-      const preImgUrl =
-        initialInventoryVariant.imageId && inventoryImages
-          ? inventoryImages.get(initialInventoryVariant.imageId) || ''
-          : '';
-      setFrame(preLabel);
+      const preImgUrl = resolveVariantImageUrl(
+        initialInventoryVariant,
+        inventoryModels,
+        inventoryImages
+      );
+      const initialLines: SelectedSaleProductLine[] = [
+        { variant: initialInventoryVariant, qty: 1, imageUrl: preImgUrl },
+      ];
+      const summary = summarizeSelectedProducts(initialLines);
+      const prePriceStr =
+        summary.framePriceTotal > 0 ? String(summary.framePriceTotal) : '';
+      setFrame(summary.frameLabel);
       setFramePrice(prePriceStr);
       setTotal(prePriceStr);
       setPhoto(preImgUrl);
       setPhotoFromPriceList(Boolean(preImgUrl));
-      setSelectedInvLines([{ variant: initialInventoryVariant, qty: 1 }]);
+      setSelectedInvLines(initialLines);
     } else {
       setFrame('');
       setFramePrice('');
@@ -155,7 +210,6 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
     setIpd('');
     setBirthday('');
     setUsageType('');
-    setTrackingPin(generateTrackingPin());
 
     const updateClock = () =>
       setClockText(
@@ -165,6 +219,158 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
     const timer = window.setInterval(updateClock, 1000);
     return () => window.clearInterval(timer);
   }, [isOpen, editingCustomer, initialInventoryVariant]);
+
+  const applyInventorySelection = useCallback(
+    (nextLines: SelectedSaleProductLine[]) => {
+      setSelectedInvLines(nextLines);
+      if (nextLines.length === 0) {
+        setFrame('');
+        setFramePrice('');
+        setTotal(lensPrice.trim() ? String(calculateAutoTotal('', lensPrice)) : '');
+        if (photoFromPriceList) {
+          setPhoto('');
+          setPhotoFromPriceList(false);
+        }
+        return;
+      }
+
+      const summary = summarizeSelectedProducts(nextLines);
+      setFrame(summary.frameLabel);
+      if (summary.framePriceTotal > 0) {
+        const priceStr = String(summary.framePriceTotal);
+        setFramePrice(priceStr);
+        setTotal(String(calculateAutoTotal(priceStr, lensPrice)));
+      } else {
+        setFramePrice('');
+        setTotal(lensPrice.trim() ? String(calculateAutoTotal('', lensPrice)) : '');
+      }
+      if (summary.primaryImageUrl && (!photo || photoFromPriceList)) {
+        setPhoto(summary.primaryImageUrl);
+        setPhotoFromPriceList(true);
+      } else if (!summary.primaryImageUrl && photoFromPriceList) {
+        setPhoto('');
+        setPhotoFromPriceList(false);
+      }
+    },
+    [lensPrice, photo, photoFromPriceList]
+  );
+
+  const tryAddResolvedVariant = useCallback(
+    (variant: InvVariant, imageUrl: string) => {
+      const result = addScannedVariantLine(selectedInvLinesRef.current, variant, imageUrl);
+      if (result.status === 'duplicate') {
+        setScanFeedback({ kind: 'warning', text: result.message });
+        onToast(result.message);
+        return false;
+      }
+      if (result.status === 'out_of_stock') {
+        setScanFeedback({ kind: 'error', text: result.message });
+        onToast(result.message);
+        return false;
+      }
+      applyInventorySelection(result.nextLines);
+      setScanFeedback({ kind: 'success', text: result.message });
+      onToast(result.message);
+      return true;
+    },
+    [applyInventorySelection, onToast]
+  );
+
+  const handleLookupAndAddBarcode = useCallback(
+    async (rawCode: string) => {
+      const clean = normalizeBarcodeQuery(rawCode);
+      if (!clean) {
+        const msg = 'أدخل أو امسح باركود النظارة أولاً';
+        setScanFeedback({ kind: 'error', text: msg });
+        return;
+      }
+
+      const now = Date.now();
+      if (
+        lastScanLockRef.current.code === clean &&
+        now - lastScanLockRef.current.atMs < 450
+      ) {
+        return;
+      }
+      lastScanLockRef.current = { code: clean, atMs: now };
+
+      setLookingUpBarcode(true);
+      try {
+        let resolved: { variant: InvVariant; imageUrl: string } | null = null;
+        if (onLookupBarcode) {
+          resolved = await onLookupBarcode(clean);
+        } else {
+          const localMatch = findActiveVariantByBarcodeOrSku(clean, inventoryVariants);
+          if (localMatch) {
+            resolved = {
+              variant: localMatch,
+              imageUrl: resolveVariantImageUrl(localMatch, inventoryModels, inventoryImages),
+            };
+          }
+        }
+
+        if (!resolved) {
+          const errMsg = `لا توجد نظارة في المخزون بهذا الباركود أو الكود: ${clean}`;
+          setScanFeedback({ kind: 'error', text: errMsg });
+          onToast(errMsg);
+          return;
+        }
+
+        tryAddResolvedVariant(resolved.variant, resolved.imageUrl);
+        setBarcodeInput('');
+      } catch {
+        const errMsg = 'تعذر البحث في قاعدة بيانات المخزون، تأكد من الاتصال وحاول مجدداً';
+        setScanFeedback({ kind: 'error', text: errMsg });
+        onToast(errMsg);
+      } finally {
+        setLookingUpBarcode(false);
+        barcodeInputRef.current?.focus();
+      }
+    },
+    [inventoryImages, inventoryModels, inventoryVariants, onLookupBarcode, onToast, tryAddResolvedVariant]
+  );
+
+  // Modal-scoped USB keyboard-wedge scanner listener when focus is outside text inputs
+  useEffect(() => {
+    if (
+      !isOpen ||
+      invScannerOpen ||
+      existingSaleLink?.state === 'deducted' ||
+      existingSaleLink?.state === 'cancelled'
+    ) {
+      return;
+    }
+
+    let buffer = '';
+    let lastKeyAt = 0;
+
+    const onWindowKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+
+      const now = Date.now();
+      if (now - lastKeyAt > 95) {
+        buffer = '';
+      }
+      lastKeyAt = now;
+
+      if (e.key === 'Enter' && buffer.length >= 3) {
+        e.preventDefault();
+        const code = buffer;
+        buffer = '';
+        void handleLookupAndAddBarcode(code);
+        return;
+      }
+
+      if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        buffer += e.key;
+      }
+    };
+
+    window.addEventListener('keydown', onWindowKeyDown);
+    return () => window.removeEventListener('keydown', onWindowKeyDown);
+  }, [existingSaleLink?.state, handleLookupAndAddBarcode, invScannerOpen, isOpen]);
 
   const framePriceItems = useMemo(
     () => priceItems.filter((item) => item.category === 'frame'),
@@ -289,51 +495,17 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
     onToast(`تمت إضافة «${picked.name}» (${picked.price} ج.م)`);
   };
 
-    const applyInventorySelection = (nextLines: Array<{ variant: InvVariant; qty: number }>) => {
-    setSelectedInvLines(nextLines);
-    if (nextLines.length === 0) return;
-    const summaryLabel = nextLines
-      .map((s) => `${s.variant.modelName} (${s.variant.colorName})${s.qty > 1 ? ` ×${s.qty}` : ''}`)
-      .join(' + ')
-      .slice(0, 120);
-    const sumPrice = nextLines.reduce((acc, s) => acc + (Number(s.variant.price) || 0) * s.qty, 0);
-    setFrame(summaryLabel);
-    if (sumPrice > 0) {
-      const priceStr = String(Math.round(sumPrice * 100) / 100);
-      setFramePrice(priceStr);
-      setTotal(String(calculateAutoTotal(priceStr, lensPrice)));
-    }
-    const firstImgId = nextLines[0]?.variant.imageId;
-    const firstImgUrl = firstImgId && inventoryImages ? inventoryImages.get(firstImgId) : undefined;
-    if (firstImgUrl && (!photo || photoFromPriceList)) {
-      setPhoto(firstImgUrl);
-      setPhotoFromPriceList(true);
-    }
-  };
-
   const handleAddInventoryVariant = (variantId: string) => {
     if (!variantId) return;
     const v = inventoryVariants.find((item) => item.id === variantId);
     if (!v) return;
-    const existing = selectedInvLines.find((s) => s.variant.id === v.id);
-    const next = existing
-      ? selectedInvLines.map((s) => (s.variant.id === v.id ? { ...s, qty: s.qty + 1 } : s))
-      : [...selectedInvLines, { variant: v, qty: 1 }];
-    applyInventorySelection(next);
-    onToast(`تم ربط الشمبر من المخزون: ${v.modelName} (${v.colorName})`);
+    const imgUrl = resolveVariantImageUrl(v, inventoryModels, inventoryImages);
+    tryAddResolvedVariant(v, imgUrl);
   };
 
   const handleInventoryBarcodeDetected = (code: string) => {
     setInvScannerOpen(false);
-    const clean = code.trim().toUpperCase();
-    const matched = inventoryVariants.find(
-      (v) => v.barcode.toUpperCase() === clean || v.sku.toUpperCase() === clean
-    );
-    if (!matched) {
-      onToast(`لا يوجد شمبر نشط في المخزون بهذا الباركود: ${clean}`);
-      return;
-    }
-    handleAddInventoryVariant(matched.id);
+    void handleLookupAndAddBarcode(code);
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -346,7 +518,9 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
 
     const saleLines =
       selectedInvLines.length > 0 || existingSaleLink?.state === 'pending'
-        ? buildSaleLinesFromVariantSelection(selectedInvLines)
+        ? buildSaleLinesFromVariantSelection(
+            selectedInvLines.map((s) => ({ variant: s.variant, qty: s.qty }))
+          )
         : undefined;
 
     onSave(
@@ -367,10 +541,10 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
         ipd: ipd.trim(),
         birthday: birthday.trim(),
         usageType,
-        trackingPin: sanitizeTrackingPin(trackingPin) || generateTrackingPin(),
         pickupDate: editingCustomer?.pickupDate || '',
       },
-      saleLines
+      saleLines,
+      { confirmSaleNow: confirmSaleNow && selectedInvLines.length > 0 }
     );
   };
 
@@ -449,50 +623,264 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
               />
             </div>
 
-            <div className="sm:col-span-2 rounded-2xl border border-[#c9a24b]/45 bg-[#fbf6ea] dark:bg-[#1a2936] p-3 flex flex-wrap items-center justify-between gap-3">
-              <div className="space-y-0.5 min-w-0">
-                <span className="text-xs font-extrabold text-[#8f6c1e] dark:text-[#e8cf8b] flex items-center gap-1.5">
-                  <KeyRound className="w-3.5 h-3.5 shrink-0" />
-                  <span>بيانات التتبع وكلمة المرور (PIN)</span>
-                </span>
-                <p className="text-[11px] text-slate-600 dark:text-slate-300">
-                  {editingCustomer ? (
-                    <>
-                      <span>رمز التتبع: </span>
-                      <span dir="ltr" className="font-mono-num font-bold text-[#8f6c1e] dark:text-[#e8cf8b]">
-                        {deriveTrackingCode(editingCustomer)}
-                      </span>
-                    </>
-                  ) : (
-                    <span>رمز التتبع (MDO-XXXX) وكلمة المرور يُرسلان تلقائياً في الواتساب والفاتورة</span>
+            {/* Barcode Scanner & Glasses Inventory Selection (Replaces Tracking/PIN) */}
+            <div
+              data-testid="customer-barcode-scanner-card"
+              className="sm:col-span-2 rounded-2xl border border-[#c9a24b]/55 bg-[#fbf6ea] dark:bg-[#1a2936] p-3.5 space-y-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <ScanBarcode className="w-4 h-4 text-[#c9a24b] shrink-0" />
+                  <span className="text-xs font-extrabold text-[#8f6c1e] dark:text-[#e8cf8b]">
+                    مسح باركود النظارة وربط المخزون
+                  </span>
+                </div>
+                {existingSaleLink?.state !== 'deducted' &&
+                  existingSaleLink?.state !== 'cancelled' && (
+                    <button
+                      type="button"
+                      onClick={() => setInvScannerOpen(true)}
+                      className="min-h-[34px] px-3 rounded-xl border border-[#c9a24b]/60 bg-white dark:bg-[#0d1722] hover:border-[#c9a24b] text-xs font-bold text-[#8f6c1e] dark:text-[#e8cf8b] inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Camera className="w-3.5 h-3.5" />
+                      <span>فتح كاميرا الباركود</span>
+                    </button>
                   )}
+              </div>
+
+              {existingSaleLink?.state === 'deducted' ? (
+                <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+                  تم تأكيد البيع وخصم النظارات من المخزون ({existingSaleLink.lines.map((l) => `${l.modelName} ${l.colorName} ×${l.qty}`).join(' · ')})
                 </p>
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <label htmlFor="cust-tracking-pin" className="text-xs font-bold text-slate-600 dark:text-slate-300">
-                  PIN:
-                </label>
-                <input
-                  id="cust-tracking-pin"
-                  type="text"
-                  dir="ltr"
-                  maxLength={12}
-                  value={trackingPin}
-                  onChange={(e) => setTrackingPin(e.target.value.replace(/[^A-Za-z0-9]/g, '').slice(0, 12))}
-                  placeholder="4 أرقام"
-                  className="w-24 min-h-[38px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0d1722] text-center font-mono-num text-sm font-extrabold tracking-widest focus:outline-none focus:border-[#c9a24b]"
-                />
-                <button
-                  type="button"
-                  onClick={() => setTrackingPin(generateTrackingPin())}
-                  aria-label="توليد كلمة مرور جديدة"
-                  title="توليد كلمة مرور جديدة"
-                  className="min-h-[38px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0d1722] hover:border-[#c9a24b] text-xs font-bold text-[#8f6c1e] dark:text-[#e8cf8b] inline-flex items-center gap-1 cursor-pointer"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  <span>توليد</span>
-                </button>
-              </div>
+              ) : existingSaleLink?.state === 'cancelled' ? (
+                <p className="text-xs font-semibold text-slate-500">
+                  تم إلغاء ربط المخزون لهذه الفاتورة واسترجاع الكمية.
+                </p>
+              ) : (
+                <>
+                  {/* USB / Keyboard-wedge Barcode Input */}
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <div className="relative flex-1">
+                      <Barcode className="w-4 h-4 text-[#c9a24b] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        ref={barcodeInputRef}
+                        id="cust-barcode-scan"
+                        type="text"
+                        dir={barcodeInput ? 'ltr' : 'rtl'}
+                        value={barcodeInput}
+                        onChange={(e) => {
+                          setBarcodeInput(e.target.value);
+                          if (scanFeedback?.kind === 'error') setScanFeedback(null);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            void handleLookupAndAddBarcode(barcodeInput);
+                          }
+                        }}
+                        placeholder="امسح الباركود بـ USB أو اكتب الكود واضغط Enter"
+                        aria-label="مسح أو إدخال باركود النظارة"
+                        className={`w-full min-h-[42px] pl-9 pr-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0d1722] text-xs sm:text-sm focus:outline-none focus:border-[#c9a24b] ${
+                          barcodeInput ? 'font-mono-num text-right' : ''
+                        }`}
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      disabled={lookingUpBarcode || !barcodeInput.trim()}
+                      onClick={() => void handleLookupAndAddBarcode(barcodeInput)}
+                      className="min-h-[42px] px-4 rounded-xl bg-gradient-to-br from-[#d9b65c] to-[#a8832f] hover:from-[#e3c26e] hover:to-[#977427] disabled:opacity-50 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+                    >
+                      {lookingUpBarcode ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <Plus className="w-4 h-4" />
+                      )}
+                      <span>إضافة بالباركود</span>
+                    </button>
+                  </div>
+
+                  {inventoryVariants.length > 0 && (
+                    <select
+                      aria-label="اختيار نظارة من المخزون يدوياً"
+                      value=""
+                      onChange={(e) => handleAddInventoryVariant(e.target.value)}
+                      className="w-full min-h-[38px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0d1722] text-xs font-semibold text-slate-700 dark:text-slate-200 focus:outline-none focus:border-[#c9a24b]"
+                    >
+                      <option value="">— أو اختر نظارة/لون يدوياً من المخزون —</option>
+                      {inventoryVariants.map((v) => (
+                        <option key={v.id} value={v.id} disabled={v.qty <= 0}>
+                          {v.modelName} · {v.colorName} ({v.barcode} · {v.sku} · متوفر {v.qty} · {v.price} ج.م)
+                        </option>
+                      ))}
+                    </select>
+                  )}
+
+                  {scanFeedback && (
+                    <div
+                      role={scanFeedback.kind === 'error' || scanFeedback.kind === 'warning' ? 'alert' : 'status'}
+                      className={`rounded-xl px-3 py-2 text-xs font-bold flex items-center gap-2 ${
+                        scanFeedback.kind === 'error'
+                          ? 'bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300'
+                          : scanFeedback.kind === 'warning'
+                          ? 'bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300'
+                          : 'bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
+                      }`}
+                    >
+                      {scanFeedback.kind === 'success' ? (
+                        <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      ) : (
+                        <AlertCircle className="w-4 h-4 shrink-0" />
+                      )}
+                      <span>{scanFeedback.text}</span>
+                    </div>
+                  )}
+
+                  {/* Rich Selected Glasses Product Cards */}
+                  {selectedInvLines.length > 0 && (
+                    <div className="space-y-2" data-testid="selected-inventory-products">
+                      {selectedInvLines.map((sel) => {
+                        const lineSubtotal =
+                          Math.round((Number(sel.variant.price) || 0) * sel.qty * 100) / 100;
+                        return (
+                          <div
+                            key={sel.variant.id}
+                            data-testid={`selected-product-${sel.variant.barcode}`}
+                            className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0d1722] p-2.5 flex flex-col sm:flex-row sm:items-center gap-2.5 sm:gap-3"
+                          >
+                            <div className="flex items-start sm:items-center gap-3 flex-1 min-w-0">
+                              <div className="w-16 h-16 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#f3f9fd] dark:bg-[#15232f] shrink-0 overflow-hidden grid place-items-center">
+                                {sel.imageUrl ? (
+                                  <img
+                                    src={sel.imageUrl}
+                                    alt={`${sel.variant.modelName} ${sel.variant.colorName}`}
+                                    referrerPolicy="no-referrer"
+                                    className="w-full h-full object-contain p-1"
+                                  />
+                                ) : (
+                                  <Glasses className="w-7 h-7 text-[#c9a24b]/80" />
+                                )}
+                              </div>
+
+                              <div className="flex-1 min-w-0 space-y-1">
+                                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                  <p className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white leading-snug">
+                                    {sel.variant.modelName}
+                                    {sel.variant.brand ? ` · ${sel.variant.brand}` : ''}
+                                  </p>
+                                  <span className="text-xs font-extrabold text-[#8f6c1e] dark:text-[#e8cf8b] tabular-nums shrink-0">
+                                    {sel.variant.price} ج.م
+                                    {sel.qty > 1 ? ` (الإجمالي: ${lineSubtotal} ج.م)` : ''}
+                                  </span>
+                                </div>
+
+                                <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300">
+                                  <span className="px-2 py-0.5 rounded-md bg-[#fbf6ea] dark:bg-[#1a2936] font-bold text-[#8f6c1e] dark:text-[#e8cf8b]">
+                                    اللون: {sel.variant.colorName}
+                                  </span>
+                                  <span
+                                    dir="ltr"
+                                    className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 font-mono-num font-bold"
+                                  >
+                                    {sel.variant.barcode}
+                                  </span>
+                                  <span
+                                    dir="ltr"
+                                    className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 font-mono-num"
+                                  >
+                                    SKU: {sel.variant.sku}
+                                  </span>
+                                  <span className="text-emerald-700 dark:text-emerald-400 font-semibold tabular-nums">
+                                    متوفر: {sel.variant.qty}
+                                  </span>
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center justify-end gap-1.5 shrink-0 pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-100 dark:border-slate-800">
+                              <button
+                                type="button"
+                                aria-label={`إنقاص كمية ${sel.variant.modelName} ${sel.variant.colorName}`}
+                                onClick={() => {
+                                  const res = updateSelectedLineQty(
+                                    selectedInvLines,
+                                    sel.variant.id,
+                                    sel.qty - 1
+                                  );
+                                  applyInventorySelection(res.nextLines);
+                                  setScanFeedback(null);
+                                }}
+                                className="w-7 h-7 rounded-lg border border-slate-200 dark:border-slate-700 grid place-items-center hover:border-[#c9a24b] cursor-pointer"
+                              >
+                                <Minus className="w-3.5 h-3.5" />
+                              </button>
+                              <span className="font-bold text-xs tabular-nums min-w-[20px] text-center">
+                                {sel.qty}
+                              </span>
+                              <button
+                                type="button"
+                                aria-label={`زيادة كمية ${sel.variant.modelName} ${sel.variant.colorName}`}
+                                onClick={() => {
+                                  const res = updateSelectedLineQty(
+                                    selectedInvLines,
+                                    sel.variant.id,
+                                    sel.qty + 1
+                                  );
+                                  if (res.cappedMessage) {
+                                    setScanFeedback({ kind: 'warning', text: res.cappedMessage });
+                                    onToast(res.cappedMessage);
+                                    return;
+                                  }
+                                  applyInventorySelection(res.nextLines);
+                                  setScanFeedback(null);
+                                }}
+                                className="w-7 h-7 rounded-lg border border-slate-200 dark:border-slate-700 grid place-items-center hover:border-[#c9a24b] cursor-pointer"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                aria-label={`إزالة ${sel.variant.modelName} ${sel.variant.colorName}`}
+                                onClick={() => {
+                                  applyInventorySelection(
+                                    removeSelectedLine(selectedInvLines, sel.variant.id)
+                                  );
+                                  setScanFeedback(null);
+                                }}
+                                className="w-7 h-7 rounded-lg text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 grid place-items-center cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+
+                      <label
+                        htmlFor="cust-confirm-sale-now"
+                        className="flex items-start gap-2.5 rounded-xl border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/70 dark:bg-emerald-950/30 px-3 py-2 text-xs cursor-pointer"
+                      >
+                        <input
+                          id="cust-confirm-sale-now"
+                          type="checkbox"
+                          checked={confirmSaleNow}
+                          onChange={(e) => setConfirmSaleNow(e.target.checked)}
+                          className="mt-0.5 rounded accent-emerald-600 cursor-pointer"
+                        />
+                        <div className="space-y-0.5">
+                          <span className="font-bold text-emerald-800 dark:text-emerald-300 block">
+                            تأكيد البيع وخصم الكمية من المخزون فوراً عند الحفظ (تسليم فوري)
+                          </span>
+                          <span className="text-[11px] text-slate-600 dark:text-slate-400 block">
+                            عند تركه غير محدد يُحفظ الطلب قيد التجهيز ويُخصم المخزون تلقائياً عند تسليم النظارة للعميل.
+                          </span>
+                        </div>
+                      </label>
+                    </div>
+                  )}
+                </>
+              )}
             </div>
 
             <div className="space-y-3">
@@ -531,116 +919,6 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
                       ))}
                     </select>
                   </>
-                )}
-                {inventoryVariants.length > 0 && (
-                  <div className="mt-2 rounded-xl border border-[#c9a24b]/50 bg-[#fbf6ea] dark:bg-[#1a2936] p-2.5 space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11px] font-bold text-[#8f6c1e] dark:text-[#e8cf8b] inline-flex items-center gap-1">
-                        <Package className="w-3.5 h-3.5" />
-                        <span>ربط شمبر من المخزون (اختياري)</span>
-                      </span>
-                      {existingSaleLink?.state !== 'deducted' && (
-                        <button
-                          type="button"
-                          onClick={() => setInvScannerOpen(true)}
-                          className="text-[11px] font-bold text-[#8f6c1e] dark:text-[#e8cf8b] inline-flex items-center gap-1 cursor-pointer hover:underline"
-                        >
-                          <Camera className="w-3 h-3" />
-                          <span>مسح باركود</span>
-                        </button>
-                      )}
-                    </div>
-                    {existingSaleLink?.state === 'deducted' ? (
-                      <p className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
-                        تم خصم الشمبر المرتبط من المخزون عند التسليم ({existingSaleLink.lines.map((l) => `${l.modelName} ${l.colorName} ×${l.qty}`).join(' · ')})
-                      </p>
-                    ) : existingSaleLink?.state === 'cancelled' ? (
-                      <p className="text-[11px] font-semibold text-slate-500">
-                        تم إلغاء ربط المخزون لهذه الفاتورة واسترجاع الكمية.
-                      </p>
-                    ) : (
-                      <>
-                        <select
-                          aria-label="اختيار شمبر من المخزون"
-                          value=""
-                          onChange={(e) => handleAddInventoryVariant(e.target.value)}
-                          className="w-full min-h-[36px] px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0d1722] text-xs font-semibold"
-                        >
-                          <option value="">— اختر شمبر/لون من المخزون للخصم عند التسليم —</option>
-                          {inventoryVariants.map((v) => (
-                            <option key={v.id} value={v.id}>
-                              {v.modelName} · {v.colorName} ({v.sku} · متوفر {v.qty} · {v.price} ج.م)
-                            </option>
-                          ))}
-                        </select>
-                        {selectedInvLines.length > 0 && (
-                          <div className="space-y-1">
-                            {selectedInvLines.map((sel) => (
-                              <div
-                                key={sel.variant.id}
-                                className="flex items-center justify-between gap-2 text-[11px] bg-white dark:bg-[#0d1722] rounded-lg px-2 py-1 border border-slate-200 dark:border-slate-700"
-                              >
-                                <span className="font-bold truncate">
-                                  {sel.variant.modelName} · {sel.variant.colorName}
-                                </span>
-                                <div className="flex items-center gap-1 shrink-0">
-                                  <button
-                                    type="button"
-                                    aria-label={`إنقاص كمية ${sel.variant.modelName} ${sel.variant.colorName}`}
-                                    onClick={() =>
-                                      applyInventorySelection(
-                                        selectedInvLines
-                                          .map((s) =>
-                                            s.variant.id === sel.variant.id
-                                              ? { ...s, qty: s.qty - 1 }
-                                              : s
-                                          )
-                                          .filter((s) => s.qty > 0)
-                                      )
-                                    }
-                                    className="w-5 h-5 rounded border border-slate-200 dark:border-slate-700 grid place-items-center cursor-pointer"
-                                  >
-                                    <Minus className="w-3 h-3" />
-                                  </button>
-                                  <span className="font-bold tabular-nums px-1">{sel.qty}</span>
-                                  <button
-                                    type="button"
-                                    aria-label={`زيادة كمية ${sel.variant.modelName} ${sel.variant.colorName}`}
-                                    onClick={() =>
-                                      applyInventorySelection(
-                                        selectedInvLines.map((s) =>
-                                          s.variant.id === sel.variant.id
-                                            ? { ...s, qty: s.qty + 1 }
-                                            : s
-                                        )
-                                      )
-                                    }
-                                    className="w-5 h-5 rounded border border-slate-200 dark:border-slate-700 grid place-items-center cursor-pointer"
-                                  >
-                                    <Plus className="w-3 h-3" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    aria-label={`إزالة ${sel.variant.modelName} ${sel.variant.colorName}`}
-                                    onClick={() =>
-                                      applyInventorySelection(
-                                        selectedInvLines.filter(
-                                          (s) => s.variant.id !== sel.variant.id
-                                        )
-                                      )
-                                    }
-                                    className="w-5 h-5 rounded text-rose-600 grid place-items-center cursor-pointer"
-                                  >
-                                    <Trash2 className="w-3 h-3" />
-                                  </button>
-                                </div>
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                      </>
-                    )}
-                  </div>
                 )}
               </div>
 

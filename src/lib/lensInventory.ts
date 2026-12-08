@@ -43,6 +43,7 @@ try {
   lensFirestore = initializeFirestore(
     lensApp,
     {
+      experimentalForceLongPolling: true,
       localCache: persistentLocalCache({
         tabManager: persistentMultipleTabManager(),
       }),
