@@ -114,12 +114,12 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
         </div>
 
         <div className="p-4 space-y-4">
-          <div
-            id={`qr-reader-${regionId}`}
-            className="w-full min-h-[200px] rounded-2xl overflow-hidden bg-slate-900 border border-slate-200 dark:border-slate-700 grid place-items-center text-xs text-slate-300"
-          >
+          <div className="relative w-full min-h-[200px] rounded-2xl overflow-hidden bg-slate-900 border border-slate-200 dark:border-slate-700">
+            <div id={`qr-reader-${regionId}`} className="w-full min-h-[200px]" />
             {!cameraActive && !cameraError && (
-              <span>{lang === 'en' ? 'Starting camera...' : 'جاري تشغيل الكاميرا...'}</span>
+              <div className="pointer-events-none absolute inset-0 grid place-items-center text-xs text-slate-300">
+                <span>{lang === 'en' ? 'Starting camera...' : 'جاري تشغيل الكاميرا...'}</span>
+              </div>
             )}
           </div>
 
