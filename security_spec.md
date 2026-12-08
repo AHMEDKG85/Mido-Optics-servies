@@ -7,7 +7,7 @@
 3. **Referential & Atomic Integrity (`/track/{trackId}`, `/inv_counts/{sessionId}/items/{variantId}`)**: A `track` document cannot be created without a corresponding `customers/{customerId}` belonging to the same `ownerId`. A count item cannot be created or updated unless its parent `inv_counts/{sessionId}` belongs to the same `ownerId` and is in `draft` status.
 4. **Immutable Ownership, Ledger & Creation Timestamps**: `ownerId`, `id`, `customerId`, `tok`, and `createdAt` cannot be modified after creation. `inv_movements` and `inv_purchases` are strictly immutable (`allow update, delete: if false;`), and `inv_saleLinks` enforces terminal `cancelled` locking and non-repeating transitions (`pending`/`shortfall` -> `deducted` -> `cancelled`).
 5. **No Purchase Price Exposure**: Purchase price / cost fields (`cost`, `purchasePrice`, `wholesalePrice`) are omitted from all `inv_*` `hasOnly()` allowlists and rejected by rules.
-6. **Non-Negative Stock & Movement Consistency**: `inv_variants.qty >= 0` always, and `inv_movements` enforces `qtyAfter == qtyBefore + delta`.
+6. **Non-Negative Stock & Movement Consistency**: `inv_variants.qty >= 0` and `inv_branchStock.qty >= 0` always (with `stockId == branchId + '__' + variantId`), and `inv_movements` enforces `qtyAfter == qtyBefore + delta`.
 7. **Valid Path IDs & Bounded Payloads**: All document IDs satisfy `isValidId()` (`^[a-zA-Z0-9_-]+$`, `<= 128` chars), and all strings/arrays have strict `.size()` limits.
 
 ## 2. The "Dirty Dozen" Attack Payloads (Must All Return `PERMISSION_DENIED`)

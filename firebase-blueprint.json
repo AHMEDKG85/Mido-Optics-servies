@@ -69,11 +69,38 @@
         },
         "r": {
           "type": "array",
-          "description": "Right eye prescription tuple [SPH, CYL, AXIS]."
+          "description": "Right eye distance/primary prescription tuple [SPH, CYL, AXIS]."
         },
         "l": {
           "type": "array",
-          "description": "Left eye prescription tuple [SPH, CYL, AXIS]."
+          "description": "Left eye distance/primary prescription tuple [SPH, CYL, AXIS]."
+        },
+        "readingR": {
+          "type": "array",
+          "description": "Optional independent right eye reading prescription tuple [SPH, CYL, AXIS]."
+        },
+        "readingL": {
+          "type": "array",
+          "description": "Optional independent left eye reading prescription tuple [SPH, CYL, AXIS]."
+        },
+        "glassesItems": {
+          "type": "array",
+          "description": "Multiple glasses line items in one invoice with independent frames, lenses, usageType, and distance/reading prescriptions."
+        },
+        "customerProfileId": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Reference to the individual CustomerProfile document ID."
+        },
+        "familyId": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Optional FamilyGroup document ID linked to this individual."
+        },
+        "familyRole": {
+          "type": "string",
+          "enum": ["father", "mother", "brother", "sister", "son", ""],
+          "description": "Optional relationship within the linked family group."
         },
         "add": {
           "type": "string",
@@ -92,8 +119,8 @@
         },
         "usageType": {
           "type": "string",
-          "enum": ["distance", "reading", ""],
-          "description": "Eyeglass usage mode: distance or reading."
+          "enum": ["distance", "reading", "distance_reading", ""],
+          "description": "Eyeglass usage mode: distance, reading, or distance_reading."
         },
         "status": {
           "type": "integer",
@@ -227,6 +254,18 @@
           "type": "array",
           "description": "Left eye prescription [SPH, CYL, AXIS]."
         },
+        "readingR": {
+          "type": "array",
+          "description": "Optional independent right eye reading prescription [SPH, CYL, AXIS]."
+        },
+        "readingL": {
+          "type": "array",
+          "description": "Optional independent left eye reading prescription [SPH, CYL, AXIS]."
+        },
+        "glassesItems": {
+          "type": "array",
+          "description": "Multiple glasses summary items with independent usageType and prescriptions."
+        },
         "add": {
           "type": "string",
           "maxLength": 16,
@@ -239,8 +278,8 @@
         },
         "usageType": {
           "type": "string",
-          "enum": ["distance", "reading", ""],
-          "description": "Eyeglass usage mode: distance or reading."
+          "enum": ["distance", "reading", "distance_reading", ""],
+          "description": "Eyeglass usage mode: distance, reading, or distance_reading."
         },
         "s": {
           "type": "integer",
@@ -925,6 +964,45 @@
         "updatedAt"
       ]
     },
+    "InvBranch": {
+      "title": "InvBranch",
+      "description": "Optical shop branch location for real-time multi-branch inventory tracking.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "code": { "type": "string", "minLength": 1, "maxLength": 24 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "nameAr": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "address": { "type": "string", "maxLength": 200 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "isDefault": { "type": "boolean" },
+        "sortOrder": { "type": "integer" },
+        "status": { "type": "string", "enum": ["active", "trashed"] },
+        "deletedAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "code", "name", "nameAr", "isDefault", "sortOrder", "status", "createdAt", "updatedAt"]
+    },
+    "InvBranchStock": {
+      "title": "InvBranchStock",
+      "description": "Per-branch variant stock quantity and low-stock threshold synced atomically with consolidated InvVariant totals.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "branchId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "variantId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "modelId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "qty": { "type": "integer" },
+        "lowStockThreshold": { "type": "integer" },
+        "lastMovementId": { "type": "string", "maxLength": 96 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "branchId", "variantId", "modelId", "qty", "lowStockThreshold", "createdAt", "updatedAt"]
+    },
     "InvCategory": {
       "title": "InvCategory",
       "description": "Optical frame inventory category with soft-delete support.",
@@ -1075,6 +1153,11 @@
         "source": { "type": "string", "enum": ["inventory_website", "mido_app"] },
         "refType": { "type": "string", "enum": ["manual", "sale", "count", "purchase", "transfer", "backup"] },
         "refId": { "type": "string", "maxLength": 96 },
+        "transferPeerVariantId": { "type": "string", "maxLength": 64 },
+        "branchId": { "type": "string", "maxLength": 64 },
+        "branchName": { "type": "string", "maxLength": 80 },
+        "transferPeerBranchId": { "type": "string", "maxLength": 64 },
+        "transferPeerBranchName": { "type": "string", "maxLength": 80 },
         "createdAtMs": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
@@ -1089,6 +1172,8 @@
         "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
         "lines": { "type": "array" },
         "state": { "type": "string", "enum": ["pending", "deducted", "cancelled", "shortfall"] },
+        "branchId": { "type": "string", "maxLength": 64 },
+        "branchName": { "type": "string", "maxLength": 80 },
         "deductedAtMs": { "type": "number" },
         "restoredAtMs": { "type": "number" },
         "cancelReason": { "type": "string", "maxLength": 240 },
@@ -1109,6 +1194,8 @@
         "supplier": { "type": "string", "minLength": 1, "maxLength": 120 },
         "lines": { "type": "array" },
         "note": { "type": "string", "maxLength": 400 },
+        "branchId": { "type": "string", "maxLength": 64 },
+        "branchName": { "type": "string", "maxLength": 80 },
         "createdAtMs": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -1131,6 +1218,8 @@
         "totalShortage": { "type": "integer" },
         "totalSurplus": { "type": "integer" },
         "note": { "type": "string", "maxLength": 400 },
+        "branchId": { "type": "string", "maxLength": 64 },
+        "branchName": { "type": "string", "maxLength": 80 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -1152,6 +1241,7 @@
         "baseQty": { "type": "integer" },
         "countedQty": { "type": "integer" },
         "delta": { "type": "integer" },
+        "branchId": { "type": "string", "maxLength": 64 },
         "updatedAtMs": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -1160,7 +1250,7 @@
     },
     "InvSettings": {
       "title": "InvSettings",
-      "description": "Inventory label dimensions, low-stock threshold, and UI settings.",
+      "description": "Inventory label dimensions, low-stock threshold, active branch, and UI settings.",
       "type": "object",
       "properties": {
         "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
@@ -1169,6 +1259,7 @@
         "labelWidthMm": { "type": "number" },
         "labelHeightMm": { "type": "number" },
         "language": { "type": "string", "enum": ["ar", "en"] },
+        "activeBranchId": { "type": "string", "maxLength": 64 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -1195,6 +1286,45 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "ownerId", "kind", "createdAtMs", "categoriesCount", "modelsCount", "variantsCount", "movementsCount", "totalQty", "hash", "note", "createdAt", "updatedAt"]
+    },
+    "CustomerProfile": {
+      "title": "CustomerProfile",
+      "description": "Individual optical shop customer profile storing personal contact info, default Rx, and optional family link without merging records.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "birthday": { "type": "string", "maxLength": 20 },
+        "familyId": { "type": "string", "maxLength": 64 },
+        "familyRole": { "type": "string", "enum": ["father", "mother", "brother", "sister", "son", ""] },
+        "defaultRx": { "type": "object" },
+        "notes": { "type": "string", "maxLength": 400 },
+        "createdAtMs": { "type": "number" },
+        "updatedAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "name", "phone", "birthday", "createdAtMs", "updatedAtMs", "createdAt", "updatedAt"]
+    },
+    "FamilyGroup": {
+      "title": "FamilyGroup",
+      "description": "Family customer linking group assigning one primary customer while keeping every member's individual records, Rx, and invoices isolated.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "primaryCustomerId": { "type": "string", "maxLength": 64 },
+        "members": { "type": "array" },
+        "notes": { "type": "string", "maxLength": 400 },
+        "createdAtMs": { "type": "number" },
+        "updatedAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "name", "primaryCustomerId", "members", "createdAtMs", "updatedAtMs", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -1203,6 +1333,18 @@
         "$ref": "#/entities/Customer"
       },
       "description": "Private optical shop customer records and orders, isolated per authenticated shop owner."
+    },
+    "/customerProfiles/{profileId}": {
+      "schema": {
+        "$ref": "#/entities/CustomerProfile"
+      },
+      "description": "Individual customer profiles linked optionally to family groups without merging records."
+    },
+    "/families/{familyId}": {
+      "schema": {
+        "$ref": "#/entities/FamilyGroup"
+      },
+      "description": "Family groups linking individual customers with explicit relationships and one primary customer."
     },
     "/track/{trackId}": {
       "schema": {
@@ -1251,6 +1393,14 @@
         "$ref": "#/entities/WebOrder"
       },
       "description": "Website customer orders synced from the storefront and linked to WhatsApp follow-up, isolated per authenticated shop owner."
+    },
+    "/inv_branches/{branchId}": {
+      "schema": { "$ref": "#/entities/InvBranch" },
+      "description": "Optical shop branches isolated per authenticated owner."
+    },
+    "/inv_branchStock/{stockId}": {
+      "schema": { "$ref": "#/entities/InvBranchStock" },
+      "description": "Per-branch stock ledger entries keyed by branchId__variantId."
     },
     "/inv_categories/{categoryId}": {
       "schema": { "$ref": "#/entities/InvCategory" },
