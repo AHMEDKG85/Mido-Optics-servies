@@ -75,14 +75,6 @@
           "type": "array",
           "description": "Left eye prescription tuple [SPH, CYL, AXIS]."
         },
-        "readingR": {
-          "type": "array",
-          "description": "Optional reading right eye prescription tuple [SPH, CYL, AXIS]."
-        },
-        "readingL": {
-          "type": "array",
-          "description": "Optional reading left eye prescription tuple [SPH, CYL, AXIS]."
-        },
         "add": {
           "type": "string",
           "maxLength": 16,
@@ -100,29 +92,8 @@
         },
         "usageType": {
           "type": "string",
-          "enum": ["distance", "reading", "distance_reading", ""],
-          "description": "Eyeglass usage mode: distance, reading, or distance_reading."
-        },
-        "personId": {
-          "type": "string",
-          "maxLength": 64,
-          "pattern": "^([a-zA-Z0-9_-]+)?$",
-          "description": "Stable identifier grouping invoices for the same individual without merging family members."
-        },
-        "familyId": {
-          "type": "string",
-          "maxLength": 64,
-          "pattern": "^([a-zA-Z0-9_-]+)?$",
-          "description": "Optional FamilyGroup document ID linking this individual to a family."
-        },
-        "familyRole": {
-          "type": "string",
-          "enum": ["father", "mother", "brother", "sister", "son", "daughter", "spouse", "other", ""],
-          "description": "Relationship role within the linked family."
-        },
-        "invoiceItems": {
-          "type": "array",
-          "description": "Optional array of multiple glasses line items and per-item usage types in this invoice."
+          "enum": ["distance", "reading", ""],
+          "description": "Eyeglass usage mode: distance or reading."
         },
         "status": {
           "type": "integer",
@@ -256,14 +227,6 @@
           "type": "array",
           "description": "Left eye prescription [SPH, CYL, AXIS]."
         },
-        "readingR": {
-          "type": "array",
-          "description": "Optional reading right eye prescription [SPH, CYL, AXIS]."
-        },
-        "readingL": {
-          "type": "array",
-          "description": "Optional reading left eye prescription [SPH, CYL, AXIS]."
-        },
         "add": {
           "type": "string",
           "maxLength": 16,
@@ -276,8 +239,8 @@
         },
         "usageType": {
           "type": "string",
-          "enum": ["distance", "reading", "distance_reading", ""],
-          "description": "Eyeglass usage mode: distance, reading, or distance_reading."
+          "enum": ["distance", "reading", ""],
+          "description": "Eyeglass usage mode: distance or reading."
         },
         "s": {
           "type": "integer",
@@ -1232,24 +1195,6 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "ownerId", "kind", "createdAtMs", "categoriesCount", "modelsCount", "variantsCount", "movementsCount", "totalQty", "hash", "note", "createdAt", "updatedAt"]
-    },
-    "Family": {
-      "title": "Family",
-      "description": "Family customer linking group keeping each member individual while unifying family history.",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
-        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
-        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
-        "primaryCustomerId": { "type": "string", "maxLength": 64 },
-        "primaryCustomerName": { "type": "string", "maxLength": 120 },
-        "notes": { "type": "string", "maxLength": 300 },
-        "createdAtMs": { "type": "number" },
-        "updatedAtMs": { "type": "number" },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["id", "ownerId", "name", "primaryCustomerId", "primaryCustomerName", "notes", "createdAtMs", "updatedAtMs", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -1258,12 +1203,6 @@
         "$ref": "#/entities/Customer"
       },
       "description": "Private optical shop customer records and orders, isolated per authenticated shop owner."
-    },
-    "/families/{familyId}": {
-      "schema": {
-        "$ref": "#/entities/Family"
-      },
-      "description": "Private family account groups linking individual shop customers, isolated per authenticated shop owner."
     },
     "/track/{trackId}": {
       "schema": {

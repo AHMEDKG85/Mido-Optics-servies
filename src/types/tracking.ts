@@ -23,7 +23,7 @@ export interface PublicOrderProductInfo {
   frameName: string;
   frameColor: LocalizedText;
   lensType: LocalizedText;
-  usageType: 'distance' | 'reading' | 'distance_reading' | '';
+  usageType: 'distance' | 'reading' | '';
   quantity: number;
   orderNote: LocalizedText;
 }

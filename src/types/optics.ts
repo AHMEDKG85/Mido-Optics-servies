@@ -1,72 +1,15 @@
 export type EyeTuple = [string, string, string];
 
-export type UsageType = 'distance' | 'reading' | 'distance_reading' | '';
+export type UsageType = 'distance' | 'reading' | '';
 
 export const USAGE_TYPE_LABELS: Record<Exclude<UsageType, ''>, string> = {
   distance: 'مسافات',
   reading: 'قراءة',
-  distance_reading: 'مسافات وقراءة',
 };
-
-export type FamilyRelationship =
-  | 'father'
-  | 'mother'
-  | 'brother'
-  | 'sister'
-  | 'son'
-  | 'daughter'
-  | 'spouse'
-  | 'other';
-
-export const FAMILY_RELATIONSHIP_LABELS: Record<FamilyRelationship, string> = {
-  father: 'أب',
-  mother: 'أم',
-  brother: 'أخ',
-  sister: 'أخت',
-  son: 'ابن',
-  daughter: 'ابنة',
-  spouse: 'زوج / زوجة',
-  other: 'أخرى',
-};
-
-export interface InvoiceGlassesItem {
-  id: string;
-  frame: string;
-  lens: string;
-  framePrice: number;
-  lensPrice: number;
-  qty: number;
-  usageType: UsageType;
-  variantId?: string;
-  barcode?: string;
-  colorName?: string;
-}
-
-export interface FamilyGroup {
-  id: string;
-  ownerId?: string;
-  name: string;
-  primaryCustomerId: string;
-  primaryCustomerName: string;
-  notes?: string;
-  createdAtMs: number;
-  updatedAtMs: number;
-}
-
-export interface PendingFamilySyncOp {
-  id: string;
-  type: 'upsert' | 'delete';
-  familyId: string;
-  family?: FamilyGroup;
-  queuedAt: number;
-}
 
 export interface CustomerRecord {
   id: string;
   ownerId?: string;
-  personId?: string;
-  familyId?: string;
-  familyRole?: FamilyRelationship | '';
   date: string;
   name: string;
   phone: string;
@@ -79,13 +22,10 @@ export interface CustomerRecord {
   photo: string;
   r: EyeTuple;
   l: EyeTuple;
-  readingR?: EyeTuple;
-  readingL?: EyeTuple;
   add?: string;
   ipd?: string;
   birthday?: string;
   usageType?: UsageType;
-  invoiceItems?: InvoiceGlassesItem[];
   status: number;
   hist: Array<number | null>;
   tok: string;
@@ -107,8 +47,6 @@ export interface TrackOrderRecord {
   ph: string;
   r: EyeTuple;
   l: EyeTuple;
-  readingR?: EyeTuple;
-  readingL?: EyeTuple;
   add?: string;
   ipd?: string;
   usageType?: UsageType;
@@ -378,7 +316,6 @@ export type SyncState = 'synced' | 'syncing' | 'offline' | 'local-only' | 'error
 
 export type SyncCollectionKey =
   | 'customers'
-  | 'families'
   | 'prices'
   | 'repairs'
   | 'webProducts'

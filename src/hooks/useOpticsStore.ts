@@ -37,15 +37,11 @@ import {
   DEFAULT_FEEDBACK_WA_TEMPLATE,
   DEFAULT_READY_WA_TEMPLATE,
   DEFAULT_WA_TEMPLATE,
-  FamilyGroup,
-  FamilyRelationship,
   FirestoreConnectionCheck,
-  InvoiceGlassesItem,
   LEGACY_DEFAULT_READY_WA_TEMPLATE,
   LEGACY_DEFAULT_WA_TEMPLATE,
   OrderFeedbackInput,
   OrderFeedbackRecord,
-  PendingFamilySyncOp,
   PendingPriceSyncOp,
   PendingRepairSyncOp,
   PendingSyncOp,
@@ -65,16 +61,6 @@ import {
   WebProduct,
   WebProductCategory,
 } from '../types/optics';
-import {
-  generateFamilyId,
-  generatePersonId,
-  getCustomerPersonId,
-  hasNonEmptyEyeTuple,
-  normalizeDualEyeRxInput,
-  normalizeFamilyGroup,
-  normalizeFamilyRole,
-  sanitizeInvoiceGlassesItems,
-} from '../utils/familyOptics';
 import {
   advanceHist,
   applyCustomerDeliverySettlement,
@@ -136,8 +122,6 @@ export interface TrackingSyncStatus {
 const STORAGE_CUSTOMERS_KEY = 'mido_customers_v2';
 const LEGACY_CUSTOMERS_KEY = 'mido_customers';
 const STORAGE_PENDING_KEY = 'mido_pending_ops_v1';
-const STORAGE_FAMILIES_KEY = 'mido_families_v1';
-const STORAGE_PENDING_FAMILIES_KEY = 'mido_pending_family_ops_v1';
 const STORAGE_PRICES_KEY = 'mido_prices_v1';
 const STORAGE_PENDING_PRICES_KEY = 'mido_pending_price_ops_v1';
 const STORAGE_REPAIRS_KEY = 'mido_repairs_v1';
@@ -505,53 +489,8 @@ function writePendingWebOrderOps(ops: PendingWebOrderSyncOp[]): void {
   }
 }
 
-function readLocalFamilies(): FamilyGroup[] {
-  try {
-    const raw = localStorage.getItem(STORAGE_FAMILIES_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed
-      .map(normalizeFamilyGroup)
-      .filter((x): x is FamilyGroup => x !== null)
-      .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
-  } catch {
-    return [];
-  }
-}
-
-function writeLocalFamilies(list: FamilyGroup[]): void {
-  try {
-    localStorage.setItem(STORAGE_FAMILIES_KEY, JSON.stringify(list));
-  } catch {
-    // Ignore storage quota errors gracefully
-  }
-}
-
-function readPendingFamilyOps(): PendingFamilySyncOp[] {
-  try {
-    const raw = localStorage.getItem(STORAGE_PENDING_FAMILIES_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
-
-function writePendingFamilyOps(ops: PendingFamilySyncOp[]): void {
-  try {
-    localStorage.setItem(STORAGE_PENDING_FAMILIES_KEY, JSON.stringify(ops));
-  } catch {
-    // Ignore storage quota errors gracefully
-  }
-}
-
 export interface CustomerInput {
   id?: string;
-  personId?: string;
-  familyId?: string;
-  familyRole?: FamilyRelationship | '';
   name: string;
   phone: string;
   frame: string;
@@ -563,13 +502,10 @@ export interface CustomerInput {
   photo: string;
   r: [string, string, string];
   l: [string, string, string];
-  readingR?: [string, string, string];
-  readingL?: [string, string, string];
   add?: string;
   ipd?: string;
   birthday?: string;
   usageType?: UsageType;
-  invoiceItems?: InvoiceGlassesItem[];
   trackingPin?: string;
   pickupDate: string;
   confirmDelivered?: boolean;
@@ -614,10 +550,6 @@ export function useOpticsStore() {
   const [authReady, setAuthReady] = useState(false);
   const [customers, setCustomers] = useState<CustomerRecord[]>(() => readLocalCustomers());
   const [pendingOps, setPendingOps] = useState<PendingSyncOp[]>(() => readPendingOps());
-  const [families, setFamilies] = useState<FamilyGroup[]>(() => readLocalFamilies());
-  const [pendingFamilyOps, setPendingFamilyOps] = useState<PendingFamilySyncOp[]>(() =>
-    readPendingFamilyOps()
-  );
   const [priceItems, setPriceItems] = useState<PriceItem[]>(() => readLocalPriceItems());
   const [pendingPriceOps, setPendingPriceOps] = useState<PendingPriceSyncOp[]>(() =>
     readPendingPriceOps()
@@ -669,7 +601,6 @@ export function useOpticsStore() {
   });
 
   const knownServerCustomerIds = useRef<Set<string>>(new Set());
-  const knownServerFamilyIds = useRef<Set<string>>(new Set());
   const knownServerPriceIds = useRef<Set<string>>(new Set());
   const knownServerRepairIds = useRef<Set<string>>(new Set());
   const knownServerWebProductIds = useRef<Set<string>>(new Set());
@@ -729,14 +660,6 @@ export function useOpticsStore() {
   useEffect(() => {
     writePendingOps(pendingOps);
   }, [pendingOps]);
-
-  useEffect(() => {
-    writeLocalFamilies(families);
-  }, [families]);
-
-  useEffect(() => {
-    writePendingFamilyOps(pendingFamilyOps);
-  }, [pendingFamilyOps]);
 
   useEffect(() => {
     writeLocalPriceItems(priceItems);
@@ -828,19 +751,6 @@ export function useOpticsStore() {
       const safeIpd = sanitizeIpd(record.ipd);
       const safeBirthday = sanitizeBirthday(record.birthday);
       const safeUsageType = normalizeUsageType(record.usageType);
-      const dualRx = normalizeDualEyeRxInput({
-        usageType: safeUsageType,
-        r: record.r,
-        l: record.l,
-        readingR: record.readingR,
-        readingL: record.readingL,
-      });
-      const safeReadingR = dualRx.readingR || sanitizeEyeTuple(['-', '-', '-']);
-      const safeReadingL = dualRx.readingL || sanitizeEyeTuple(['-', '-', '-']);
-      const safePersonId = record.personId ? sanitizeId(record.personId, 'per') : id;
-      const safeFamilyId = record.familyId ? sanitizeId(record.familyId, 'fam') : '';
-      const safeFamilyRole = safeFamilyId ? normalizeFamilyRole(record.familyRole) : '';
-      const safeInvoiceItems = sanitizeInvoiceGlassesItems(record.invoiceItems);
       const safeStatus = Math.max(0, Math.min(4, Math.trunc(record.status || 0)));
       const rawHist = Array.isArray(record.hist) ? record.hist.slice(0, 5) : [Date.now()];
       const safeHist = rawHist.map((item, idx) => {
@@ -864,9 +774,6 @@ export function useOpticsStore() {
 
       if (existsOnServer) {
         batch.update(customerRef, {
-          personId: safePersonId,
-          familyId: safeFamilyId,
-          familyRole: safeFamilyRole,
           name: safeName,
           phone: safePhone,
           frame: safeFrame,
@@ -878,13 +785,10 @@ export function useOpticsStore() {
           photo: safePhoto,
           r: safeR,
           l: safeL,
-          readingR: safeReadingR,
-          readingL: safeReadingL,
           add: safeAdd,
           ipd: safeIpd,
           birthday: safeBirthday,
           usageType: safeUsageType,
-          invoiceItems: safeInvoiceItems,
           status: safeStatus,
           hist: safeHist,
           ...(safeTrackingPin ? { trackingPin: safeTrackingPin } : {}),
@@ -896,9 +800,6 @@ export function useOpticsStore() {
         batch.set(customerRef, {
           id,
           ownerId: uid,
-          personId: safePersonId,
-          familyId: safeFamilyId,
-          familyRole: safeFamilyRole,
           date: safeDate,
           name: safeName,
           phone: safePhone,
@@ -911,13 +812,10 @@ export function useOpticsStore() {
           photo: safePhoto,
           r: safeR,
           l: safeL,
-          readingR: safeReadingR,
-          readingL: safeReadingL,
           add: safeAdd,
           ipd: safeIpd,
           birthday: safeBirthday,
           usageType: safeUsageType,
-          invoiceItems: safeInvoiceItems,
           status: safeStatus,
           hist: safeHist,
           tok,
@@ -948,8 +846,6 @@ export function useOpticsStore() {
           ph: safePhoto,
           r: safeR,
           l: safeL,
-          readingR: safeReadingR,
-          readingL: safeReadingL,
           add: safeAdd,
           ipd: safeIpd,
           usageType: safeUsageType,
@@ -973,8 +869,6 @@ export function useOpticsStore() {
           ph: safePhoto,
           r: safeR,
           l: safeL,
-          readingR: safeReadingR,
-          readingL: safeReadingL,
           add: safeAdd,
           ipd: safeIpd,
           usageType: safeUsageType,
@@ -1009,81 +903,6 @@ export function useOpticsStore() {
       knownServerCustomerIds.current.delete(id);
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `customers/${id}`);
-    }
-  }, []);
-
-  const commitFamilyUpsertToFirestore = useCallback(
-    async (family: FamilyGroup, uid: string) => {
-      const id = sanitizeId(family.id, 'fam');
-      const famRef = doc(db, 'families', id);
-
-      let existsOnServer = knownServerFamilyIds.current.has(id);
-      if (!existsOnServer) {
-        try {
-          const snap = await getDoc(famRef);
-          existsOnServer = snap.exists();
-          if (existsOnServer) {
-            knownServerFamilyIds.current.add(id);
-          }
-        } catch {
-          existsOnServer = false;
-        }
-      }
-
-      const safeName = (family.name || '').trim().slice(0, 120) || 'عائلة';
-      const safePrimaryId = family.primaryCustomerId
-        ? sanitizeId(family.primaryCustomerId, 'per')
-        : '';
-      const safePrimaryName = (family.primaryCustomerName || '').trim().slice(0, 120);
-      const safeNotes = (family.notes || '').trim().slice(0, 300);
-      const createdAtMs =
-        typeof family.createdAtMs === 'number' && Number.isFinite(family.createdAtMs)
-          ? Math.trunc(family.createdAtMs)
-          : Date.now();
-      const updatedAtMs =
-        typeof family.updatedAtMs === 'number' && Number.isFinite(family.updatedAtMs)
-          ? Math.trunc(family.updatedAtMs)
-          : Date.now();
-
-      try {
-        if (existsOnServer) {
-          await updateDoc(famRef, {
-            name: safeName,
-            primaryCustomerId: safePrimaryId,
-            primaryCustomerName: safePrimaryName,
-            notes: safeNotes,
-            updatedAtMs,
-            updatedAt: serverTimestamp(),
-          });
-        } else {
-          await setDoc(famRef, {
-            id,
-            ownerId: uid,
-            name: safeName,
-            primaryCustomerId: safePrimaryId,
-            primaryCustomerName: safePrimaryName,
-            notes: safeNotes,
-            createdAtMs,
-            updatedAtMs,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-        }
-        knownServerFamilyIds.current.add(id);
-      } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, `families/${id}`);
-      }
-    },
-    []
-  );
-
-  const commitFamilyDeleteToFirestore = useCallback(async (familyId: string) => {
-    const id = sanitizeId(familyId, 'fam');
-    try {
-      await deleteDoc(doc(db, 'families', id));
-      knownServerFamilyIds.current.delete(id);
-    } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, `families/${id}`);
     }
   }, []);
 
@@ -1461,7 +1280,6 @@ export function useOpticsStore() {
     if (!user || !user.emailVerified || !isOnline || isFlushing.current) return;
     if (
       pendingOps.length === 0 &&
-      pendingFamilyOps.length === 0 &&
       pendingPriceOps.length === 0 &&
       pendingRepairOps.length === 0 &&
       pendingWebProductOps.length === 0 &&
@@ -1485,21 +1303,6 @@ export function useOpticsStore() {
       }
       if (succeededIds.size > 0) {
         setPendingOps((prev) => prev.filter((op) => !succeededIds.has(op.id)));
-      }
-
-      const familyOpsToRun = [...pendingFamilyOps];
-      const succeededFamilyOpIds = new Set<string>();
-      for (const op of familyOpsToRun) {
-        if (op.type === 'upsert' && op.family) {
-          await commitFamilyUpsertToFirestore(op.family, user.uid);
-          succeededFamilyOpIds.add(op.id);
-        } else if (op.type === 'delete') {
-          await commitFamilyDeleteToFirestore(op.familyId);
-          succeededFamilyOpIds.add(op.id);
-        }
-      }
-      if (succeededFamilyOpIds.size > 0) {
-        setPendingFamilyOps((prev) => prev.filter((op) => !succeededFamilyOpIds.has(op.id)));
       }
 
       const priceOpsToRun = [...pendingPriceOps];
@@ -1584,7 +1387,6 @@ export function useOpticsStore() {
     user,
     isOnline,
     pendingOps,
-    pendingFamilyOps,
     pendingPriceOps,
     pendingRepairOps,
     pendingWebProductOps,
@@ -1592,8 +1394,6 @@ export function useOpticsStore() {
     settings.shopName,
     commitUpsertToFirestore,
     commitDeleteToFirestore,
-    commitFamilyUpsertToFirestore,
-    commitFamilyDeleteToFirestore,
     commitPriceUpsertToFirestore,
     commitPriceDeleteToFirestore,
     commitRepairUpsertToFirestore,
@@ -1612,7 +1412,6 @@ export function useOpticsStore() {
   useEffect(() => {
     if (!authReady || !user || !user.emailVerified) {
       knownServerCustomerIds.current.clear();
-      knownServerFamilyIds.current.clear();
       knownServerPriceIds.current.clear();
       knownServerRepairIds.current.clear();
       knownServerWebProductIds.current.clear();
@@ -2143,87 +1942,8 @@ export function useOpticsStore() {
       }
     );
 
-    const familiesQuery = query(collection(db, 'families'), where('ownerId', '==', user.uid));
-    let isFirstFamilySnapshot = true;
-
-    const unsubFamilies = onSnapshot(
-      familiesQuery,
-      { includeMetadataChanges: true },
-      (snapshot) => {
-        const serverFamilies: FamilyGroup[] = [];
-        const nextKnownFamilies = new Set<string>();
-
-        for (const docSnap of snapshot.docs) {
-          const normalized = normalizeFamilyGroup(docSnap.data());
-          if (normalized) {
-            serverFamilies.push(normalized);
-            nextKnownFamilies.add(normalized.id);
-          }
-        }
-
-        knownServerFamilyIds.current = nextKnownFamilies;
-
-        if (isFirstFamilySnapshot && serverFamilies.length === 0) {
-          const localOnlyFamilies = readLocalFamilies();
-          if (localOnlyFamilies.length > 0) {
-            isFirstFamilySnapshot = false;
-            setPendingFamilyOps((prev) => {
-              const existingFamIds = new Set(prev.map((p) => p.familyId));
-              const additions: PendingFamilySyncOp[] = localOnlyFamilies
-                .filter((fam) => !existingFamIds.has(fam.id))
-                .map((fam) => ({
-                  id: `migrate_fam_${fam.id}_${Date.now()}`,
-                  type: 'upsert',
-                  familyId: fam.id,
-                  family: { ...fam, ownerId: user.uid },
-                  queuedAt: Date.now(),
-                }));
-              return additions.length ? [...prev, ...additions] : prev;
-            });
-            return;
-          }
-        }
-        isFirstFamilySnapshot = false;
-
-        const currentPending = readPendingFamilyOps();
-        const pendingDeletes = new Set(
-          currentPending.filter((op) => op.type === 'delete').map((op) => op.familyId)
-        );
-        const pendingUpserts = new Map<string, FamilyGroup>();
-        for (const op of currentPending) {
-          if (op.type === 'upsert' && op.family) {
-            pendingUpserts.set(op.familyId, op.family);
-          }
-        }
-
-        const mergedMap = new Map<string, FamilyGroup>();
-        for (const fam of serverFamilies) {
-          if (!pendingDeletes.has(fam.id)) {
-            mergedMap.set(fam.id, fam);
-          }
-        }
-        for (const [id, fam] of pendingUpserts.entries()) {
-          mergedMap.set(id, fam);
-        }
-
-        const sorted = Array.from(mergedMap.values()).sort(
-          (a, b) => b.updatedAtMs - a.updatedAtMs
-        );
-        setFamilies(sorted);
-      },
-      (err) => {
-        appendSyncErrorLog({
-          source: 'listener',
-          operationType: OperationType.LIST,
-          path: 'families',
-          error: err,
-        });
-      }
-    );
-
     return () => {
       unsubCustomers();
-      unsubFamilies();
       unsubSettings();
       unsubPrices();
       unsubRepairs();
@@ -2399,33 +2119,6 @@ export function useOpticsStore() {
     [customers, queueOrSyncUpsert, syncCustomersToTrackingPortal]
   );
 
-  const queueOrSyncFamilyUpsert = useCallback(
-    (family: FamilyGroup) => {
-      if (user && user.emailVerified) {
-        if (isOnline) {
-          void commitFamilyUpsertToFirestore(family, user.uid).catch((err) => {
-            setSyncError(err instanceof Error ? err.message : 'تعذر مزامنة العائلة');
-          });
-        } else {
-          void commitFamilyUpsertToFirestore(family, user.uid).catch(() => {});
-        }
-        return;
-      }
-
-      setPendingFamilyOps((prev) => [
-        ...prev.filter((op) => op.familyId !== family.id),
-        {
-          id: `fam_op_${family.id}_${Date.now()}`,
-          type: 'upsert',
-          familyId: family.id,
-          family,
-          queuedAt: Date.now(),
-        },
-      ]);
-    },
-    [user, isOnline, commitFamilyUpsertToFirestore]
-  );
-
   const saveCustomer = useCallback(
     (input: CustomerInput): { record: CustomerRecord; isNew: boolean } => {
       const existing = input.id ? customers.find((c) => c.id === input.id) : undefined;
@@ -2436,37 +2129,9 @@ export function useOpticsStore() {
         sanitizeTrackingPin(existing?.trackingPin) ||
         generateTrackingPin();
 
-      const safeUsageType = normalizeUsageType(input.usageType);
-      const dualRx = normalizeDualEyeRxInput({
-        usageType: safeUsageType,
-        r: input.r,
-        l: input.l,
-        readingR: input.readingR,
-        readingL: input.readingL,
-      });
-      const safeInvoiceItems = sanitizeInvoiceGlassesItems(input.invoiceItems);
-      const newId = existing ? existing.id : generateCustomerId();
-      const resolvedPersonId =
-        (input.personId ? sanitizeId(input.personId, 'per') : '') ||
-        (existing ? getCustomerPersonId(existing) : newId);
-      const resolvedFamilyId =
-        input.familyId !== undefined
-          ? input.familyId
-            ? sanitizeId(input.familyId, 'fam')
-            : ''
-          : existing?.familyId || '';
-      const resolvedFamilyRole = resolvedFamilyId
-        ? normalizeFamilyRole(
-            input.familyRole !== undefined ? input.familyRole : existing?.familyRole
-          )
-        : '';
-
       const baseRecord: CustomerRecord = existing
         ? {
             ...existing,
-            personId: resolvedPersonId,
-            familyId: resolvedFamilyId,
-            familyRole: resolvedFamilyRole,
             name: input.name.trim().slice(0, 120),
             phone: input.phone.trim().slice(0, 30),
             frame: input.frame.trim().slice(0, 120),
@@ -2476,28 +2141,18 @@ export function useOpticsStore() {
             total: clampNumber(input.total),
             paid: clampNumber(input.paid),
             photo: input.photo || '',
-            r: dualRx.r,
-            l: dualRx.l,
-            readingR:
-              dualRx.readingR ||
-              (hasNonEmptyEyeTuple(existing.readingR) ? sanitizeEyeTuple(['-', '-', '-']) : undefined),
-            readingL:
-              dualRx.readingL ||
-              (hasNonEmptyEyeTuple(existing.readingL) ? sanitizeEyeTuple(['-', '-', '-']) : undefined),
+            r: sanitizeEyeTuple(input.r),
+            l: sanitizeEyeTuple(input.l),
             add: sanitizeAddPower(input.add),
             ipd: sanitizeIpd(input.ipd),
             birthday: sanitizeBirthday(input.birthday),
-            usageType: safeUsageType,
-            invoiceItems: safeInvoiceItems.length > 0 ? safeInvoiceItems : undefined,
+            usageType: normalizeUsageType(input.usageType),
             trackingPin: preservedOrNewPin,
             pickupDate: sanitizePickupDate(input.pickupDate),
           }
         : {
-            id: newId,
+            id: generateCustomerId(),
             ownerId: user?.uid,
-            personId: resolvedPersonId,
-            ...(resolvedFamilyId ? { familyId: resolvedFamilyId } : {}),
-            ...(resolvedFamilyRole ? { familyRole: resolvedFamilyRole } : {}),
             date: nowIso,
             name: input.name.trim().slice(0, 120),
             phone: input.phone.trim().slice(0, 30),
@@ -2508,15 +2163,12 @@ export function useOpticsStore() {
             total: clampNumber(input.total),
             paid: clampNumber(input.paid),
             photo: input.photo || '',
-            r: dualRx.r,
-            l: dualRx.l,
-            ...(dualRx.readingR ? { readingR: dualRx.readingR } : {}),
-            ...(dualRx.readingL ? { readingL: dualRx.readingL } : {}),
+            r: sanitizeEyeTuple(input.r),
+            l: sanitizeEyeTuple(input.l),
             add: sanitizeAddPower(input.add),
             ipd: sanitizeIpd(input.ipd),
             birthday: sanitizeBirthday(input.birthday),
-            usageType: safeUsageType,
-            ...(safeInvoiceItems.length > 0 ? { invoiceItems: safeInvoiceItems } : {}),
+            usageType: normalizeUsageType(input.usageType),
             status: 0,
             hist: [Date.now()],
             tok: generateUniqueTrackingToken(customers),
@@ -2544,190 +2196,6 @@ export function useOpticsStore() {
       return { record, isNew };
     },
     [customers, user, queueOrSyncUpsert, syncCustomersToTrackingPortal]
-  );
-
-  const saveFamily = useCallback(
-    (input: {
-      id?: string;
-      name: string;
-      primaryCustomerId?: string;
-      primaryCustomerName?: string;
-      notes?: string;
-    }): FamilyGroup => {
-      const existing = input.id ? families.find((f) => f.id === input.id) : undefined;
-      const nowMs = Date.now();
-      const fam: FamilyGroup = existing
-        ? {
-            ...existing,
-            name: input.name.trim().slice(0, 120) || existing.name,
-            primaryCustomerId:
-              input.primaryCustomerId !== undefined
-                ? input.primaryCustomerId
-                  ? sanitizeId(input.primaryCustomerId, 'per')
-                  : ''
-                : existing.primaryCustomerId,
-            primaryCustomerName:
-              input.primaryCustomerName !== undefined
-                ? input.primaryCustomerName.trim().slice(0, 120)
-                : existing.primaryCustomerName,
-            notes: input.notes !== undefined ? input.notes.trim().slice(0, 300) : existing.notes || '',
-            updatedAtMs: nowMs,
-          }
-        : {
-            id: generateFamilyId(),
-            ownerId: user?.uid,
-            name: input.name.trim().slice(0, 120) || 'عائلة جديدة',
-            primaryCustomerId: input.primaryCustomerId
-              ? sanitizeId(input.primaryCustomerId, 'per')
-              : '',
-            primaryCustomerName: (input.primaryCustomerName || '').trim().slice(0, 120),
-            notes: (input.notes || '').trim().slice(0, 300),
-            createdAtMs: nowMs,
-            updatedAtMs: nowMs,
-          };
-
-      setFamilies((prev) => {
-        const filtered = prev.filter((f) => f.id !== fam.id);
-        return [fam, ...filtered].sort((a, b) => b.updatedAtMs - a.updatedAtMs);
-      });
-      queueOrSyncFamilyUpsert(fam);
-      return fam;
-    },
-    [families, user, queueOrSyncFamilyUpsert]
-  );
-
-  const linkCustomerToFamily = useCallback(
-    (params: {
-      personId: string;
-      familyId: string;
-      role: FamilyRelationship;
-      makePrimary?: boolean;
-    }) => {
-      const targetPid = params.personId.trim();
-      const targetFamId = sanitizeId(params.familyId, 'fam');
-      const role = normalizeFamilyRole(params.role) || 'other';
-      const matched = customers.filter((c) => getCustomerPersonId(c) === targetPid);
-      if (matched.length === 0) return;
-
-      const updatedList = matched.map((c) => ({
-        ...c,
-        personId: targetPid,
-        familyId: targetFamId,
-        familyRole: role,
-      }));
-
-      setCustomers((prev) => {
-        const map = new Map(updatedList.map((u) => [u.id, u]));
-        return prev.map((c) => map.get(c.id) || c);
-      });
-      updatedList.forEach((rec) => queueOrSyncUpsert(rec));
-
-      const fam = families.find((f) => f.id === targetFamId);
-      if (fam && (params.makePrimary || !fam.primaryCustomerId)) {
-        const primaryRec = updatedList[0];
-        saveFamily({
-          ...fam,
-          primaryCustomerId: targetPid,
-          primaryCustomerName: primaryRec.name,
-        });
-      }
-    },
-    [customers, families, queueOrSyncUpsert, saveFamily]
-  );
-
-  const unlinkCustomerFromFamily = useCallback(
-    (personId: string) => {
-      const targetPid = personId.trim();
-      const matched = customers.filter((c) => getCustomerPersonId(c) === targetPid);
-      if (matched.length === 0) return;
-
-      const formerFamilyIds = new Set(
-        matched.map((c) => c.familyId).filter((fid): fid is string => Boolean(fid))
-      );
-
-      const updatedList = matched.map((c) => ({
-        ...c,
-        personId: targetPid,
-        familyId: '',
-        familyRole: '' as const,
-      }));
-
-      const nextCustomers = customers.map((c) => {
-        const upd = updatedList.find((u) => u.id === c.id);
-        return upd || c;
-      });
-      setCustomers(nextCustomers);
-      updatedList.forEach((rec) => queueOrSyncUpsert(rec));
-
-      for (const famId of formerFamilyIds) {
-        const fam = families.find((f) => f.id === famId);
-        if (fam && fam.primaryCustomerId === targetPid) {
-          const remaining = nextCustomers.find((c) => c.familyId === famId);
-          saveFamily({
-            ...fam,
-            primaryCustomerId: remaining ? getCustomerPersonId(remaining) : '',
-            primaryCustomerName: remaining ? remaining.name : '',
-          });
-        }
-      }
-    },
-    [customers, families, queueOrSyncUpsert, saveFamily]
-  );
-
-  const setFamilyPrimaryCustomer = useCallback(
-    (familyId: string, memberPersonId: string) => {
-      const fam = families.find((f) => f.id === familyId);
-      if (!fam) return;
-      const memberRec = customers.find(
-        (c) => c.familyId === familyId && getCustomerPersonId(c) === memberPersonId
-      );
-      if (!memberRec) return;
-      saveFamily({
-        ...fam,
-        primaryCustomerId: getCustomerPersonId(memberRec),
-        primaryCustomerName: memberRec.name,
-      });
-    },
-    [families, customers, saveFamily]
-  );
-
-  const deleteFamily = useCallback(
-    (familyId: string) => {
-      const id = sanitizeId(familyId, 'fam');
-      setFamilies((prev) => prev.filter((f) => f.id !== id));
-
-      const linked = customers.filter((c) => c.familyId === id);
-      if (linked.length > 0) {
-        const unlinked = linked.map((c) => ({
-          ...c,
-          personId: getCustomerPersonId(c),
-          familyId: '',
-          familyRole: '' as const,
-        }));
-        setCustomers((prev) => {
-          const map = new Map(unlinked.map((u) => [u.id, u]));
-          return prev.map((c) => map.get(c.id) || c);
-        });
-        unlinked.forEach((rec) => queueOrSyncUpsert(rec));
-      }
-
-      if (user && user.emailVerified) {
-        void commitFamilyDeleteToFirestore(id).catch((err) => {
-          setSyncError(err instanceof Error ? err.message : 'تعذر حذف العائلة من السحابة');
-        });
-      } else {
-        setPendingFamilyOps((prev) => [
-          ...prev.filter((op) => op.familyId !== id),
-          {
-            id: `fam_del_${id}_${Date.now()}`,
-            type: 'delete',
-            familyId: id,
-            queuedAt: Date.now(),
-          },
-        ]);
-      }
-    },
-    [customers, user, queueOrSyncUpsert, commitFamilyDeleteToFirestore]
   );
 
   const updateOrderStage = useCallback(
@@ -3891,9 +3359,6 @@ export function useOpticsStore() {
         case 'customers':
           setPendingOps((prev) => prev.filter((op) => op.id !== opId));
           break;
-        case 'families':
-          setPendingFamilyOps((prev) => prev.filter((op) => op.id !== opId));
-          break;
         case 'prices':
           setPendingPriceOps((prev) => prev.filter((op) => op.id !== opId));
           break;
@@ -3914,7 +3379,6 @@ export function useOpticsStore() {
   const pendingSyncBreakdown = useMemo(() => {
     const counts: Record<SyncCollectionKey, number> = {
       customers: pendingOps.length,
-      families: pendingFamilyOps.length,
       prices: pendingPriceOps.length,
       repairs: pendingRepairOps.length,
       webProducts: pendingWebProductOps.length,
@@ -3927,14 +3391,6 @@ export function useOpticsStore() {
         type: op.type,
         docId: op.customerId,
         label: op.record?.name || op.customerId,
-        queuedAt: op.queuedAt,
-      })),
-      ...pendingFamilyOps.map((op) => ({
-        id: op.id,
-        collection: 'families' as const,
-        type: op.type,
-        docId: op.familyId,
-        label: op.family?.name || op.familyId,
         queuedAt: op.queuedAt,
       })),
       ...pendingPriceOps.map((op) => ({
@@ -3974,7 +3430,6 @@ export function useOpticsStore() {
     return {
       total:
         counts.customers +
-        counts.families +
         counts.prices +
         counts.repairs +
         counts.webProducts +
@@ -3984,7 +3439,6 @@ export function useOpticsStore() {
     };
   }, [
     pendingOps,
-    pendingFamilyOps,
     pendingPriceOps,
     pendingRepairOps,
     pendingWebProductOps,
@@ -4147,7 +3601,6 @@ export function useOpticsStore() {
     pendingSyncBreakdown,
     syncErrorLogs,
     customers,
-    families,
     priceItems,
     repairs,
     webProducts,
@@ -4158,11 +3611,6 @@ export function useOpticsStore() {
     trackingSyncStatus,
     settings,
     saveCustomer,
-    saveFamily,
-    deleteFamily,
-    linkCustomerToFamily,
-    unlinkCustomerFromFamily,
-    setFamilyPrimaryCustomer,
     updateOrderStage,
     markCustomerDelivered,
     restoreCustomerOrder,

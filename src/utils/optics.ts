@@ -551,48 +551,10 @@ export function sanitizeIpd(raw: unknown): string {
 }
 
 export function normalizeUsageType(raw: unknown): UsageType {
-  if (raw === 'distance' || raw === 'reading' || raw === 'distance_reading') {
+  if (raw === 'distance' || raw === 'reading') {
     return raw;
   }
   return '';
-}
-
-function sanitizeOptionalEyeTuple(arr: unknown): EyeTuple | undefined {
-  if (!Array.isArray(arr)) return undefined;
-  const cleaned = sanitizeEyeTuple(arr);
-  return cleaned.some((v) => v !== '-') ? cleaned : undefined;
-}
-
-function sanitizeInlineInvoiceItems(raw: unknown): CustomerRecord['invoiceItems'] {
-  if (!Array.isArray(raw)) return undefined;
-  const items: NonNullable<CustomerRecord['invoiceItems']> = [];
-  for (let i = 0; i < raw.length && items.length < 25; i += 1) {
-    const entry = raw[i];
-    if (!entry || typeof entry !== 'object') continue;
-    const obj = entry as Record<string, unknown>;
-    const frame = String(obj.frame ?? '').trim().slice(0, 120);
-    const lens = String(obj.lens ?? '').trim().slice(0, 120);
-    const framePrice = clampNumber(obj.framePrice);
-    const lensPrice = clampNumber(obj.lensPrice);
-    const qty = Math.max(1, Math.min(99, Math.trunc(clampNumber(obj.qty ?? 1, 1, 99))));
-    const usageType = normalizeUsageType(obj.usageType);
-    if (!frame && !lens && framePrice <= 0 && lensPrice <= 0 && !obj.barcode && !obj.variantId) {
-      continue;
-    }
-    items.push({
-      id: sanitizeId(obj.id || `gi_${i + 1}`, 'gi'),
-      frame,
-      lens,
-      framePrice,
-      lensPrice,
-      qty,
-      usageType,
-      ...(obj.variantId ? { variantId: String(obj.variantId).trim().slice(0, 128) } : {}),
-      ...(obj.barcode ? { barcode: String(obj.barcode).trim().slice(0, 64) } : {}),
-      ...(obj.colorName ? { colorName: String(obj.colorName).trim().slice(0, 60) } : {}),
-    });
-  }
-  return items.length > 0 ? items : undefined;
 }
 
 export function normalizeCustomerRecord(raw: unknown): CustomerRecord | null {
@@ -614,33 +576,9 @@ export function normalizeCustomerRecord(raw: unknown): CustomerRecord | null {
     hist[0] = Date.parse(parsedDate) || Date.now();
   }
 
-  const id = sanitizeId(obj.id);
-  const rawPersonId = String(obj.personId ?? '').trim().replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
-  const rawFamilyId = String(obj.familyId ?? '').trim().replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
-  const rawFamilyRole = obj.familyRole;
-  const familyRole =
-    rawFamilyRole === 'father' ||
-    rawFamilyRole === 'mother' ||
-    rawFamilyRole === 'brother' ||
-    rawFamilyRole === 'sister' ||
-    rawFamilyRole === 'son' ||
-    rawFamilyRole === 'daughter' ||
-    rawFamilyRole === 'spouse' ||
-    rawFamilyRole === 'other'
-      ? rawFamilyRole
-      : '';
-
-  const usageType = normalizeUsageType(obj.usageType);
-  const readingR = sanitizeOptionalEyeTuple(obj.readingR);
-  const readingL = sanitizeOptionalEyeTuple(obj.readingL);
-  const invoiceItems = sanitizeInlineInvoiceItems(obj.invoiceItems);
-
   return {
-    id,
+    id: sanitizeId(obj.id),
     ownerId: obj.ownerId ? String(obj.ownerId).slice(0, 128) : undefined,
-    ...(rawPersonId ? { personId: rawPersonId } : {}),
-    ...(rawFamilyId ? { familyId: rawFamilyId } : {}),
-    ...(familyRole ? { familyRole } : {}),
     date: parsedDate,
     name,
     phone: String(obj.phone ?? '').trim().slice(0, 30),
@@ -653,13 +591,10 @@ export function normalizeCustomerRecord(raw: unknown): CustomerRecord | null {
     photo: safePhoto,
     r: sanitizeEyeTuple(obj.r),
     l: sanitizeEyeTuple(obj.l),
-    ...(readingR ? { readingR } : {}),
-    ...(readingL ? { readingL } : {}),
     add: sanitizeAddPower(obj.add),
     ipd: sanitizeIpd(obj.ipd),
     birthday: sanitizeBirthday(obj.birthday),
-    usageType,
-    ...(invoiceItems ? { invoiceItems } : {}),
+    usageType: normalizeUsageType(obj.usageType),
     status: statusNum,
     hist,
     tok: sanitizeToken(obj.tok),

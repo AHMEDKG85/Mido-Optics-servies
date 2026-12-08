@@ -23,7 +23,7 @@ export interface TrackingSyncPayload {
     frameName: string;
     frameColor: { ar: string; en: string };
     lensType: { ar: string; en: string };
-    usageType: 'distance' | 'reading' | 'distance_reading' | '';
+    usageType: 'distance' | 'reading' | '';
     quantity: number;
     orderNote: { ar: string; en: string };
   };
@@ -124,9 +124,7 @@ export function buildTrackingSyncPayload(params: {
     : '';
 
   const usageType =
-    customer.usageType === 'distance' ||
-    customer.usageType === 'reading' ||
-    customer.usageType === 'distance_reading'
+    customer.usageType === 'distance' || customer.usageType === 'reading'
       ? customer.usageType
       : '';
   const category = usageType === 'reading' ? 'reading' : 'distance';
@@ -147,8 +145,6 @@ export function buildTrackingSyncPayload(params: {
   const usageNoteEn =
     usageType === 'reading'
       ? 'Precision reading lens crafting & optical check'
-      : usageType === 'distance_reading'
-      ? 'Dual distance & reading prescription calibration'
       : 'Precision optical edging and calibration';
 
   return {
