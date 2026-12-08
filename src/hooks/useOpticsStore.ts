@@ -511,7 +511,6 @@ export interface CustomerInput {
   ipd?: string;
   birthday?: string;
   usageType?: UsageType;
-  trackingPin?: string;
   pickupDate: string;
 }
 
@@ -2160,9 +2159,7 @@ export function useOpticsStore() {
       const isNew = !existing;
       const nowIso = new Date().toISOString();
       const preservedOrNewPin =
-        sanitizeTrackingPin(input.trackingPin) ||
-        sanitizeTrackingPin(existing?.trackingPin) ||
-        generateTrackingPin();
+        sanitizeTrackingPin(existing?.trackingPin) || generateTrackingPin();
 
       const record: CustomerRecord = existing
         ? {

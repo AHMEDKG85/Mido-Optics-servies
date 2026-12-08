@@ -1,5 +1,6 @@
-import { lazy, Suspense } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { APP_NAVIGATE_EVENT, resolveAppSurface } from './lib/appNavigation';
 
 const Storefront = lazy(() => import('./shop/ShopApp').then((module) => ({ default: module.ShopApp })));
 const Operations = lazy(() => import('./OperationsApp').then((module) => ({ default: module.OperationsApp })));
@@ -11,26 +12,31 @@ const StandaloneInventory = lazy(() =>
 );
 
 function AppSurface() {
-  const path = window.location.pathname.replace(/^\/MidoOpticWeb(?=\/|$)/, '') || '/';
-  const isTrackingPortal =
-    path === '/track' ||
-    path.startsWith('/track/') ||
-    path === '/tracking' ||
-    path.startsWith('/tracking/');
-  const isStorefront =
-    path === '/shop' ||
-    path.startsWith('/shop/') ||
-    path === '/shop-admin' ||
-    path.startsWith('/shop-admin/');
-  const isInventoryPortal =
-    path === '/inventory' || path.startsWith('/inventory/');
+  const [surface, setSurface] = useState(() =>
+    resolveAppSurface(window.location.pathname, window.location.hash)
+  );
+
+  useEffect(() => {
+    const syncSurface = () => {
+      setSurface(resolveAppSurface(window.location.pathname, window.location.hash));
+    };
+    window.addEventListener('popstate', syncSurface);
+    window.addEventListener('hashchange', syncSurface);
+    window.addEventListener(APP_NAVIGATE_EVENT, syncSurface);
+    return () => {
+      window.removeEventListener('popstate', syncSurface);
+      window.removeEventListener('hashchange', syncSurface);
+      window.removeEventListener(APP_NAVIGATE_EVENT, syncSurface);
+    };
+  }, []);
+
   return (
     <Suspense fallback={<div className="min-h-screen grid place-items-center text-sm text-slate-500">mido optics</div>}>
-      {isTrackingPortal ? (
+      {surface === 'tracking' ? (
         <StandaloneTracking />
-      ) : isStorefront ? (
+      ) : surface === 'storefront' ? (
         <Storefront />
-      ) : isInventoryPortal ? (
+      ) : surface === 'inventory' ? (
         <StandaloneInventory />
       ) : (
         <Operations />
