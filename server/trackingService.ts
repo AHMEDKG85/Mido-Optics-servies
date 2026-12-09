@@ -310,9 +310,7 @@ export function projectPublicTrackedOrder(
       : 'distance';
 
   const usageType =
-    rawProduct.usageType === 'distance' ||
-    rawProduct.usageType === 'reading' ||
-    rawProduct.usageType === 'distance_reading'
+    rawProduct.usageType === 'distance' || rawProduct.usageType === 'reading'
       ? rawProduct.usageType
       : '';
 
