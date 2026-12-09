@@ -312,10 +312,8 @@ service cloud.firestore {
         && data.lensSubtotal is number && data.lensSubtotal >= 0 && data.lensSubtotal <= 10000000
         && data.total is number && data.total >= 0 && data.total <= 10000000
         && data.status is string && data.status in ['pending', 'confirmed', 'preparing', 'ready', 'delivered', 'cancelled']
-        && data.source is string && data.source in ['storefront_firebase', 'webhook', 'api', 'manual']
-        && (!('convertedCustomerId' in data) || (data.convertedCustomerId is string && data.convertedCustomerId.size() <= 64))
-        && data.createdAtMs is number && data.createdAtMs >= 0
-        && data.updatedAtMs is number && data.updatedAtMs >= 0
+        // The browser client writes createdAt/updatedAt timestamps, not the
+        // server-side sync metadata (source/convertedCustomerId/*AtMs).
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
