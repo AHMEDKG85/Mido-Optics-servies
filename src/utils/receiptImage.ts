@@ -326,8 +326,9 @@ export async function renderThermalReceiptCanvas(params: {
   y += 20;
   drawDashedLine(y);
 
-  // QR + Tracking Credentials + Footer
-  if (customer) {
+  // QR + Tracking Footer
+  const usesStandalonePortal = trackingUrl.includes('?code=');
+  if (customer && usesStandalonePortal) {
     const trackingCode = deriveTrackingCode(customer);
     const trackingPin = sanitizeTrackingPin(customer.trackingPin);
     if (trackingCode) {
@@ -389,7 +390,13 @@ export async function renderThermalReceiptCanvas(params: {
   ctx.textAlign = 'center';
   ctx.fillStyle = '#000000';
   ctx.font = `bold ${isCompact ? 15 : 18}px "Cairo", "Segoe UI", Tahoma, sans-serif`;
-  ctx.fillText('امسح الكود أو أدخل الرمز وكلمة المرور للمتابعة', width / 2, y);
+  ctx.fillText(
+    usesStandalonePortal
+      ? 'امسح الكود أو أدخل الرمز وكلمة المرور للمتابعة'
+      : 'امسح الكود لمتابعة حالة نظارتك',
+    width / 2,
+    y
+  );
   y += 24;
   ctx.fillStyle = '#334155';
   ctx.font = `600 ${isCompact ? 13 : 16}px "Cairo", "Segoe UI", Tahoma, sans-serif`;

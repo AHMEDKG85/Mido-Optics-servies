@@ -54,10 +54,14 @@ test('sanitizeTrackingPortalUrl and resolveEffectiveTrackingPortalUrl accept val
   assert.equal(sanitizeTrackingPortalUrl('javascript:alert(1)'), '');
   assert.equal(sanitizeTrackingPortalUrl('http://192.168.1.10'), '');
 
-  assert.equal(resolveEffectiveTrackingPortalUrl(''), DEFAULT_SUGGESTED_TRACKING_PORTAL_URL);
+  assert.equal(resolveEffectiveTrackingPortalUrl(''), '');
   assert.equal(
     resolveEffectiveTrackingPortalUrl(LEGACY_PLACEHOLDER_TRACKING_PORTAL_URL),
-    DEFAULT_SUGGESTED_TRACKING_PORTAL_URL
+    ''
+  );
+  assert.equal(
+    resolveEffectiveTrackingPortalUrl(DEFAULT_SUGGESTED_TRACKING_PORTAL_URL),
+    ''
   );
   assert.equal(
     resolveEffectiveTrackingPortalUrl('https://custom-portal.vercel.app/'),

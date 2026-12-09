@@ -472,11 +472,15 @@ export const LEGACY_DEFAULT_WA_TEMPLATE =
 export const LEGACY_DEFAULT_READY_WA_TEMPLATE =
   'أهلاً {name}، يسعدنا إبلاغك بأن نظارتك في {shop} أصبحت جاهزة للاستلام الآن!{details}\nمن فضلك توجّه إلى الفرع لاستلام نظارتك.{payment}\nرابط المتابعة:\n{link}';
 
-export const DEFAULT_WA_TEMPLATE =
+export const PIN_PORTAL_WA_TEMPLATE =
   'أهلاً {name}، طلب نظارتك في {shop} وصل الآن لمرحلة: «{status}».\nالشمبر: {frame} | العدسات: {lens}\nالمتبقي: {rest} جنيه\nرمز التتبع: {code}\nكلمة المرور (PIN): {pin}\nرابط المتابعة:\n{link}';
 
-export const DEFAULT_READY_WA_TEMPLATE =
+export const PIN_PORTAL_READY_WA_TEMPLATE =
   'أهلاً {name}، يسعدنا إبلاغك بأن نظارتك في {shop} أصبحت جاهزة للاستلام الآن!{details}\nمن فضلك توجّه إلى الفرع لاستلام نظارتك.{payment}\nرمز التتبع: {code}\nكلمة المرور (PIN): {pin}\nرابط المتابعة:\n{link}';
+
+export const DEFAULT_WA_TEMPLATE = LEGACY_DEFAULT_WA_TEMPLATE;
+
+export const DEFAULT_READY_WA_TEMPLATE = LEGACY_DEFAULT_READY_WA_TEMPLATE;
 
 export const DEFAULT_FEEDBACK_WA_TEMPLATE =
   'أهلاً {name}، سعدنا بتسليم نظارتك من {shop} ونتمنى لك رؤية مريحة دائماً!\nيهمنا رأيك جداً: يمكنك تقييم النظارة والخدمة أو إبلاغنا إذا كان هناك أي شيء يحتاج ضبط أو تعديل من هنا:\n{link}';

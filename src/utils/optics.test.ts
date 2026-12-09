@@ -1347,27 +1347,34 @@ test('resolveCustomerTrackingUrl, {code}/{pin} interpolation, and trackingPin no
     'يا رامي نبيل جاهزة! الكود MDO-AB12 والبن 4829: https://mido-optics-servies-czf492mtx-ahmed-b7cd.vercel.app/?code=MDO-AB12'
   );
 
-  // Default templates include frame, lens, remaining balance, short code, password, and portal link
-  const defaultMsg = renderWhatsAppMessage({
+  // Default templates render clean built-in #track message without MDO-XXXX or PIN
+  const defaultBuiltinMsg = renderWhatsAppMessage({
     customer,
-    trackingUrl: standaloneUrl,
+    trackingUrl: fallbackUrl,
     shopName: 'Mido Optics',
   });
-  assert.match(defaultMsg, /Ray-Ban Clubmaster/);
-  assert.match(defaultMsg, /Blue Cut 1\.61/);
-  assert.match(defaultMsg, /1000/);
-  assert.match(defaultMsg, /MDO-AB12/);
-  assert.match(defaultMsg, /4829/);
-  assert.equal(defaultMsg.split('4829').length - 1, 1);
+  assert.match(defaultBuiltinMsg, /#track-ab12cd34ef/);
+  assert.equal(defaultBuiltinMsg.includes('MDO-AB12'), false);
+  assert.equal(defaultBuiltinMsg.includes('4829'), false);
 
-  // Receipt share summary also carries code + PIN when present
-  const summary = buildReceiptShareSummary({
+  // Built-in receipt share summary carries tracking URL without PIN/code box
+  const builtinSummary = buildReceiptShareSummary({
+    customer,
+    shopName: 'Mido Optics',
+    trackingUrl: fallbackUrl,
+  });
+  assert.match(builtinSummary, /#track-ab12cd34ef/);
+  assert.equal(builtinSummary.includes('رمز التتبع:'), false);
+  assert.equal(builtinSummary.includes('4829'), false);
+
+  // Standalone ?code= URL still carries code + PIN when explicitly used
+  const standaloneSummary = buildReceiptShareSummary({
     customer,
     shopName: 'Mido Optics',
     trackingUrl: standaloneUrl,
   });
-  assert.match(summary, /رمز التتبع: MDO-AB12/);
-  assert.match(summary, /كلمة المرور \(PIN\): 4829/);
+  assert.match(standaloneSummary, /رمز التتبع: MDO-AB12/);
+  assert.match(standaloneSummary, /كلمة المرور \(PIN\): 4829/);
 });
 
 test('3-mode glasses usage types store separate distance & reading Rx and summarize multi-glasses invoices', () => {

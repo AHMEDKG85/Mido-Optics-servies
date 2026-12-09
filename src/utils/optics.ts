@@ -1579,8 +1579,9 @@ export function buildReceiptShareSummary(params: {
           })
           .join(' | ')
       : [customer.frame, customer.lens].filter(Boolean).join(' · ');
-    const trackingCode = deriveTrackingCode(customer);
-    const trackingPin = sanitizeTrackingPin(customer.trackingPin);
+    const usesStandalonePortal = trackingUrl.includes('?code=');
+    const trackingCode = usesStandalonePortal ? deriveTrackingCode(customer) : '';
+    const trackingPin = usesStandalonePortal ? sanitizeTrackingPin(customer.trackingPin) : '';
     return [
       `فاتورة من ${shopName} (${invoiceNumber})`,
       `العميل: ${customer.name}`,
@@ -1589,9 +1590,11 @@ export function buildReceiptShareSummary(params: {
       `الإجمالي: ${customer.total} جنيه | المدفوع: ${customer.paid} جنيه | المتبقي: ${
         rest > 0 ? `${rest} جنيه` : 'خالص'
       }`,
-      trackingPin
-        ? `رمز التتبع: ${trackingCode} | كلمة المرور (PIN): ${trackingPin}`
-        : `رمز التتبع: ${trackingCode}`,
+      trackingCode
+        ? trackingPin
+          ? `رمز التتبع: ${trackingCode} | كلمة المرور (PIN): ${trackingPin}`
+          : `رمز التتبع: ${trackingCode}`
+        : '',
       `متابعة الطلب: ${trackingUrl}`,
     ]
       .filter(Boolean)
