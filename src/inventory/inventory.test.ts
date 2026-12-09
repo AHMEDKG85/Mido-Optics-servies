@@ -44,6 +44,15 @@ import { validateExcelImportRows } from './lib/excel';
 import { buildInventoryReports } from './lib/reports';
 import { buildInventoryBackupPayload, parseInventoryBackupPayload } from './lib/backup';
 import {
+  buildBarcodeEntryForCreate,
+  buildSkuEntryForCreate,
+  sanitizeModelForCreate,
+  sanitizeModelForUpdate,
+  sanitizeVariantForCreate,
+  sanitizeVariantForMetaUpdate,
+  sanitizeVariantForQtyUpdate,
+} from './lib/backupSanitize';
+import {
   buildSaleLinesFromVariantSelection,
   buildSaleOutMovementId,
   buildSaleRestoreMovementId,
@@ -894,4 +903,89 @@ test('Owner-scoped barcode doc IDs prevent cross-owner collisions and default br
   assert.equal(fallback.branch.id, DEFAULT_MAIN_BRANCH_ID);
   assert.equal(fallback.isConsolidatedAll, false);
 });
+
+test('backupSanitize strips extra fields/undefined and produces rule-compliant create/update payloads', () => {
+  const dirtyModel = {
+    id: 'mod_test_1',
+    ownerId: 'old_owner',
+    sku: '  FASH-205  ',
+    skuNormalized: 'fash-205',
+    name: 'Fashion 205',
+    brand: 'MIDO',
+    categoryId: 'cat_fashion_metal',
+    size: '52-18-140',
+    notes: 'Frame',
+    attributesText: undefined,
+    imageId: undefined,
+    status: 'active' as const,
+    deletedAtMs: undefined,
+    variantCount: 2.7,
+    searchText: '',
+    createdAt: { seconds: 100, nanoseconds: 0 },
+    updatedAt: { seconds: 200, nanoseconds: 0 },
+  } as unknown as InvModel;
+
+  const cleanModel = sanitizeModelForCreate(dirtyModel, 'uid_owner_1');
+  assert.equal(cleanModel.ownerId, 'uid_owner_1');
+  assert.equal(cleanModel.variantCount, 2);
+  assert.equal('createdAt' in cleanModel, false);
+  assert.equal('deletedAtMs' in cleanModel, false);
+  assert.equal('attributesText' in cleanModel, false);
+  assert.equal('imageId' in cleanModel, false);
+  assert.ok(cleanModel.searchText.length > 0 && cleanModel.searchText.length <= 400);
+
+  const modelUpdate = sanitizeModelForUpdate(cleanModel);
+  assert.deepEqual(Object.keys(modelUpdate).sort(), [
+    'attributesText',
+    'brand',
+    'categoryId',
+    'imageId',
+    'name',
+    'notes',
+    'searchText',
+    'size',
+    'sku',
+    'skuNormalized',
+    'variantCount',
+  ]);
+
+  const skuEntry = buildSkuEntryForCreate(cleanModel, 'uid_owner_1');
+  assert.equal(skuEntry.data.ownerId, 'uid_owner_1');
+  assert.equal(skuEntry.data.modelId, 'mod_test_1');
+
+  const dirtyVariant = {
+    id: 'var_test_1',
+    ownerId: 'old_owner',
+    modelId: 'mod_test_1',
+    colorName: 'Black',
+    qty: 5.9,
+    price: 950,
+    barcode: 'mo 001',
+    lowStockThreshold: 2,
+    status: 'active' as const,
+    sku: 'FASH-205',
+    modelName: 'Fashion 205',
+    brand: 'MIDO',
+    categoryId: 'cat_fashion_metal',
+    size: '52-18-140',
+    createdAt: { seconds: 100 },
+  } as unknown as InvVariant;
+
+  const cleanVariant = sanitizeVariantForCreate(dirtyVariant, 'uid_owner_1');
+  assert.equal(cleanVariant.qty, 5);
+  assert.equal(cleanVariant.barcode, 'MO001');
+  assert.equal('createdAt' in cleanVariant, false);
+
+  const metaUpd = sanitizeVariantForMetaUpdate(cleanVariant);
+  assert.equal('qty' in metaUpd, false);
+  assert.equal('barcode' in metaUpd, false);
+
+  const qtyUpd = sanitizeVariantForQtyUpdate(cleanVariant);
+  assert.deepEqual(Object.keys(qtyUpd).sort(), ['lastMovementId', 'qty']);
+
+  const barcodeEntry = buildBarcodeEntryForCreate(cleanVariant, 'uid_owner_1');
+  assert.equal(barcodeEntry.docId, 'uid_owner_1__MO001');
+  assert.equal(barcodeEntry.data.barcode, 'MO001');
+});
+
 
