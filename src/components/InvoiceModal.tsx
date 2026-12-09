@@ -80,9 +80,8 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
         trackingPortalUrl: settings.trackingPortalUrl,
       })
     : '';
-  const usesStandalonePortal = Boolean(customer && trackingUrl.includes('?code='));
-  const customerTrackingCode = usesStandalonePortal && customer ? deriveTrackingCode(customer) : '';
-  const customerTrackingPin = usesStandalonePortal && customer ? sanitizeTrackingPin(customer.trackingPin) : '';
+  const customerTrackingCode = customer ? deriveTrackingCode(customer) : '';
+  const customerTrackingPin = customer ? sanitizeTrackingPin(customer.trackingPin) : '';
 
   useEffect(() => {
     if (!activeRecord || !qrCanvasRef.current) return;
@@ -683,9 +682,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                 <canvas ref={qrCanvasRef} />
               </div>
               <p className="text-[11px] font-bold text-slate-800">
-                {usesStandalonePortal && customerTrackingCode
-                  ? 'امسح الكود أو أدخل الرمز وكلمة المرور لمتابعة الحالة'
-                  : 'امسح الكود لمتابعة حالة طلبك'}
+                امسح الكود أو أدخل الرمز وكلمة المرور لمتابعة الحالة
               </p>
               <p className="text-[11px] text-slate-500">شكراً لتعاملكم مع {shopName}</p>
             </footer>

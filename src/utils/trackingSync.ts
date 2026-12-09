@@ -61,12 +61,8 @@ export function sanitizeTrackingPortalUrl(raw: unknown): string {
 
 export function resolveEffectiveTrackingPortalUrl(raw: unknown): string {
   const cleaned = sanitizeTrackingPortalUrl(raw);
-  if (
-    !cleaned ||
-    cleaned === LEGACY_PLACEHOLDER_TRACKING_PORTAL_URL ||
-    cleaned === DEFAULT_SUGGESTED_TRACKING_PORTAL_URL
-  ) {
-    return '';
+  if (!cleaned || cleaned === LEGACY_PLACEHOLDER_TRACKING_PORTAL_URL) {
+    return DEFAULT_SUGGESTED_TRACKING_PORTAL_URL;
   }
   return cleaned;
 }

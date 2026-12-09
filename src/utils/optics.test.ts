@@ -3,17 +3,11 @@ import assert from 'node:assert/strict';
 import {
   advanceHist,
   applyCustomerDeliverySettlement,
-  applyCustomerStageTransition,
   applyRepairDeliverySettlement,
-  applyRepairStageTransition,
   buildBirthdayWhatsAppDispatch,
-  buildCustomerDeliveryFirestorePatch,
-  buildCustomerStageFirestorePatch,
   buildFeedbackWhatsAppDispatch,
   buildReceiptImageFilename,
   buildReceiptShareSummary,
-  buildRepairDeliveryFirestorePatch,
-  buildRepairStageFirestorePatch,
   buildRepairStageWhatsAppDispatch,
   buildRepairTrackingUrl,
   buildReviewReplyWhatsAppUrl,
@@ -21,8 +15,6 @@ import {
   buildSmsUrl,
   buildStageWhatsAppDispatch,
   buildStorefrontSlug,
-  buildTrackDeliveryFirestorePatch,
-  buildTrackStageFirestorePatch,
   buildTrackingUrl,
   buildWhatsAppUrl,
   calculateAutoTotal,
@@ -50,7 +42,6 @@ import {
   mapWebOrderToCustomerInput,
   mapWebProductToStorefrontLens,
   mapWebProductToStorefrontProduct,
-  mergeRecordsWithOverrides,
   normalizeAdjustmentStatus,
   normalizeCustomerRecord,
   normalizeLensPowerValue,
@@ -1347,34 +1338,27 @@ test('resolveCustomerTrackingUrl, {code}/{pin} interpolation, and trackingPin no
     'يا رامي نبيل جاهزة! الكود MDO-AB12 والبن 4829: https://mido-optics-servies-czf492mtx-ahmed-b7cd.vercel.app/?code=MDO-AB12'
   );
 
-  // Default templates render clean built-in #track message without MDO-XXXX or PIN
-  const defaultBuiltinMsg = renderWhatsAppMessage({
+  // Default templates include frame, lens, remaining balance, short code, password, and portal link
+  const defaultMsg = renderWhatsAppMessage({
     customer,
-    trackingUrl: fallbackUrl,
+    trackingUrl: standaloneUrl,
     shopName: 'Mido Optics',
   });
-  assert.match(defaultBuiltinMsg, /#track-ab12cd34ef/);
-  assert.equal(defaultBuiltinMsg.includes('MDO-AB12'), false);
-  assert.equal(defaultBuiltinMsg.includes('4829'), false);
+  assert.match(defaultMsg, /Ray-Ban Clubmaster/);
+  assert.match(defaultMsg, /Blue Cut 1\.61/);
+  assert.match(defaultMsg, /1000/);
+  assert.match(defaultMsg, /MDO-AB12/);
+  assert.match(defaultMsg, /4829/);
+  assert.equal(defaultMsg.split('4829').length - 1, 1);
 
-  // Built-in receipt share summary carries tracking URL without PIN/code box
-  const builtinSummary = buildReceiptShareSummary({
-    customer,
-    shopName: 'Mido Optics',
-    trackingUrl: fallbackUrl,
-  });
-  assert.match(builtinSummary, /#track-ab12cd34ef/);
-  assert.equal(builtinSummary.includes('رمز التتبع:'), false);
-  assert.equal(builtinSummary.includes('4829'), false);
-
-  // Standalone ?code= URL still carries code + PIN when explicitly used
-  const standaloneSummary = buildReceiptShareSummary({
+  // Receipt share summary also carries code + PIN when present
+  const summary = buildReceiptShareSummary({
     customer,
     shopName: 'Mido Optics',
     trackingUrl: standaloneUrl,
   });
-  assert.match(standaloneSummary, /رمز التتبع: MDO-AB12/);
-  assert.match(standaloneSummary, /كلمة المرور \(PIN\): 4829/);
+  assert.match(summary, /رمز التتبع: MDO-AB12/);
+  assert.match(summary, /كلمة المرور \(PIN\): 4829/);
 });
 
 test('3-mode glasses usage types store separate distance & reading Rx and summarize multi-glasses invoices', () => {
@@ -1450,104 +1434,13 @@ test('3-mode glasses usage types store separate distance & reading Rx and summar
   assert.match(shareText, /2\. Silhouette/);
 });
 
-test('customer & repair stage transitions, minimal Firestore patches, and snapshot override merging work deterministically', () => {
-  const baseCustomer: CustomerRecord = {
-    id: 'cust_stage_1',
-    date: '2026-12-08T10:00:00.000Z',
-    name: 'كريم شريف',
-    phone: '01011223344',
-    frame: 'Ray-Ban',
-    lens: 'Blue Cut',
-    total: 1500,
-    paid: 500,
-    photo: '',
-    r: ['-1.00', '-', '-'],
-    l: ['-1.25', '-', '-'],
-    status: 0,
-    hist: [1000],
-    tok: 'tokstage123',
-    trackingPin: '9911',
-    pickupDate: '',
-    delivered: false,
-  };
 
-  // Sequential forward transitions 0 -> 1 -> 2 -> 3 -> 4
-  const step1 = applyCustomerStageTransition(baseCustomer, 1, 2000);
-  const step2 = applyCustomerStageTransition(step1, 2, 3000);
-  const step3 = applyCustomerStageTransition(step2, 3, 4000);
-  const step4 = applyCustomerStageTransition(step3, 4, 5000);
-  assert.equal(step4.status, 4);
-  assert.deepEqual(step4.hist, [1000, 2000, 3000, 4000, 5000]);
-  // Stage transition never mutates unrelated trackingPin or delivered flag
-  assert.equal(step4.trackingPin, '9911');
-  assert.equal(step4.delivered, false);
 
-  // Backward transition clamps and preserves prior timestamps cleanly
-  const backStep = applyCustomerStageTransition(step4, 2, 6000);
-  assert.equal(backStep.status, 2);
-  assert.deepEqual(backStep.hist, [1000, 2000, 6000]);
 
-  // Minimal Firestore patches match exact allowed affectedKeys subsets in firestore.rules
-  const stagePatch = buildCustomerStageFirestorePatch(step2);
-  assert.deepEqual(Object.keys(stagePatch).sort(), ['hist', 'status']);
-  assert.equal(stagePatch.status, 2);
 
-  const trackStagePatch = buildTrackStageFirestorePatch(step2);
-  assert.deepEqual(Object.keys(trackStagePatch).sort(), ['h', 's']);
-  assert.equal(trackStagePatch.s, 2);
 
-  const deliveredCust = applyCustomerDeliverySettlement(step2, 7000);
-  assert.equal(deliveredCust.delivered, true);
-  assert.equal(deliveredCust.status, 4);
-  assert.equal(deliveredCust.paid, 1500);
 
-  const deliveryPatch = buildCustomerDeliveryFirestorePatch(deliveredCust);
-  assert.deepEqual(Object.keys(deliveryPatch).sort(), ['delivered', 'hist', 'paid', 'status']);
-  assert.equal(deliveryPatch.delivered, true);
-  assert.equal(deliveryPatch.paid, 1500);
 
-  const trackDeliveryPatch = buildTrackDeliveryFirestorePatch(deliveredCust);
-  assert.deepEqual(Object.keys(trackDeliveryPatch).sort(), ['delivered', 'h', 'paid', 's']);
-  assert.equal(trackDeliveryPatch.delivered, true);
 
-  // Repair stage & delivery patches
-  const baseRepair: RepairRecord = {
-    id: 'rep_stage_1',
-    date: '2026-12-08T10:00:00.000Z',
-    name: 'سامي نبيل',
-    phone: '01122334455',
-    glassesType: 'تيتانيوم',
-    weldingType: 'لحام ليزر',
-    representativeName: 'ياسر',
-    cost: 400,
-    paid: 150,
-    notes: '',
-    status: 0,
-    hist: [1000],
-    tok: 'rtokstage1',
-    pickupDate: '',
-    delivered: false,
-  };
-  const repairStep3 = applyRepairStageTransition(baseRepair, 3, 4500);
-  assert.equal(repairStep3.status, 3);
-  assert.deepEqual(repairStep3.hist, [1000, null, null, 4500]);
-  const repairStagePatch = buildRepairStageFirestorePatch(repairStep3);
-  assert.deepEqual(Object.keys(repairStagePatch).sort(), ['hist', 'status']);
 
-  const deliveredRepair = applyRepairDeliverySettlement(repairStep3, 8000);
-  const repairDeliveryPatch = buildRepairDeliveryFirestorePatch(deliveredRepair);
-  assert.deepEqual(Object.keys(repairDeliveryPatch).sort(), ['delivered', 'hist', 'paid', 'status']);
-  assert.equal(repairDeliveryPatch.delivered, true);
-  assert.equal(repairDeliveryPatch.paid, 400);
 
-  // Optimistic in-flight overrides & pending ops protect UI from stale server snapshots
-  const merged = mergeRecordsWithOverrides({
-    serverList: [baseCustomer],
-    pendingDeletes: new Set<string>(),
-    pendingUpserts: new Map<string, CustomerRecord>([['cust_stage_1', step1]]),
-    inFlightOverrides: new Map<string, CustomerRecord>([['cust_stage_1', deliveredCust]]),
-  });
-  assert.equal(merged.length, 1);
-  assert.equal(merged[0].delivered, true);
-  assert.equal(merged[0].status, 4);
-});

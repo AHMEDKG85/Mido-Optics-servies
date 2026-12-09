@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import {
-  getDoc,
   limit,
   onSnapshot,
   orderBy,
@@ -52,23 +51,7 @@ import {
 } from '../lib/branches';
 import { applyCountScan } from '../lib/counting';
 import { ExcelImportValidatedRow } from '../lib/excel';
-import {
-  buildBarcodeEntryForCreate,
-  buildSkuEntryForCreate,
-  sanitizeBranchForCreate,
-  sanitizeBranchForUpdate,
-  sanitizeBranchStockForCreate,
-  sanitizeBranchStockForUpdate,
-  sanitizeCategoryForCreate,
-  sanitizeCategoryForUpdate,
-  sanitizeImageForCreate,
-  sanitizeModelForCreate,
-  sanitizeModelForUpdate,
-  sanitizeVariantForCreate,
-  sanitizeVariantForMetaUpdate,
-  sanitizeVariantForQtyUpdate,
-} from '../lib/backupSanitize';
-import { generateInvId, invCol, invCountItemsCol, invDoc, makeBranchStockId } from '../lib/inventoryDb';
+import { generateInvId, invCol, invCountItemsCol, invDoc, makeBarcodeDocId, makeBranchStockId } from '../lib/inventoryDb';
 import {
   addVariantToModelTx,
   adjustVariantStockTx,
@@ -2350,17 +2333,17 @@ export function useInventoryStore(source: InvSource) {
         variantsCount: variants.length,
         movementsCount: movements.length,
         totalQty: variants.filter((v) => v.status === 'active').reduce((s, v) => s + v.qty, 0),
-        hash: payload.hash.slice(0, 64),
-        note: (note || (kind === 'auto_daily' ? 'نسخة احتياطية يومية تلقائية' : 'نسخة احتياطية يدوية')).slice(0, 240),
+        hash: payload.hash,
+        note: note || (kind === 'auto_daily' ? 'نسخة احتياطية يومية تلقائية' : 'نسخة احتياطية يدوية'),
         payloadJson: JSON.stringify(payload),
       };
 
       if (isCloudActive && isOnline) {
-        const { payloadJson, ...metaBase } = record;
-        const cloudMeta: InvBackupRecord =
-          payloadJson && payloadJson.length < 350000
-            ? { ...metaBase, payloadJson }
-            : metaBase;
+        const cloudMeta: InvBackupRecord = {
+          ...record,
+          payloadJson:
+            record.payloadJson && record.payloadJson.length < 350000 ? record.payloadJson : undefined,
+        };
         await saveBackupMetadataInFirestore(cloudMeta);
       } else if (!isCloudActive) {
         commitLocalState((prev) => ({
@@ -2416,127 +2399,47 @@ export function useInventoryStore(source: InvSource) {
         return;
       }
 
-      // Cloud restore: check existence & strictly sanitize payloads to comply with firestore.rules
-      type RestoreRef = ReturnType<typeof invDoc>;
-      const checkExistsMap = async (refs: RestoreRef[]): Promise<Map<string, { exists: boolean; ownerId?: string }>> => {
-        const result = new Map<string, { exists: boolean; ownerId?: string }>();
-        for (let i = 0; i < refs.length; i += 40) {
-          const chunk = refs.slice(i, i + 40);
-          const snaps = await Promise.all(chunk.map((r) => getDoc(r).catch(() => null)));
-          snaps.forEach((snap, idx) => {
-            const pathKey = chunk[idx].path;
-            if (snap && snap.exists()) {
-              result.set(pathKey, { exists: true, ownerId: String(snap.data()?.ownerId || '') });
-            } else {
-              result.set(pathKey, { exists: false });
-            }
-          });
-        }
-        return result;
-      };
-
-      const cleanBranches = restoredBranches.map((br) => sanitizeBranchForCreate(br, ownerId));
-      const cleanBranchStock = restoredBranchStock.map((bs) => sanitizeBranchStockForCreate(bs, ownerId));
-      const cleanCategories = payload.categories.map((c) => sanitizeCategoryForCreate(c, ownerId));
-      const cleanImages = payload.images
-        .map((img) => sanitizeImageForCreate(img, ownerId))
-        .filter((img): img is InvImage => img !== null);
-      const cleanModels = payload.models.map((m) => sanitizeModelForCreate(m, ownerId));
-      const cleanVariants = payload.variants.map((v) => sanitizeVariantForCreate(v, ownerId));
-
-      const refsToProbe: RestoreRef[] = [
-        ...cleanBranches.map((br) => invDoc('branches', br.id)),
-        ...cleanBranchStock.map((bs) => invDoc('branchStock', bs.id)),
-        ...cleanCategories.map((c) => invDoc('categories', c.id)),
-        ...cleanImages.map((img) => invDoc('images', img.id)),
-        ...cleanModels.map((m) => invDoc('models', m.id)),
-        ...cleanModels.map((m) => invDoc('skus', buildSkuEntryForCreate(m, ownerId).docId)),
-        ...cleanVariants.map((v) => invDoc('variants', v.id)),
-        ...cleanVariants.map((v) => invDoc('barcodes', buildBarcodeEntryForCreate(v, ownerId).docId)),
-      ];
-      const existingMap = await checkExistsMap(refsToProbe);
-
+      // Cloud restore: batch upsert branches, branchStock, categories, models, variants, images
       const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
-      for (const br of cleanBranches) {
-        const ref = invDoc('branches', br.id);
-        const state = existingMap.get(ref.path);
-        if (state?.exists && state.ownerId === ownerId) {
-          ops.push((b) => b.update(ref, { ...sanitizeBranchForUpdate(br), updatedAt: serverTimestamp() }));
-        } else if (!state?.exists) {
-          ops.push((b) => b.set(ref, { ...br, createdAt: serverTimestamp(), updatedAt: serverTimestamp() }));
-        }
+      for (const br of restoredBranches) {
+        ops.push((b) =>
+          b.set(invDoc('branches', br.id), { ...br, ownerId, createdAt: serverTimestamp(), updatedAt: serverTimestamp() })
+        );
       }
-      for (const bs of cleanBranchStock) {
-        const ref = invDoc('branchStock', bs.id);
-        const state = existingMap.get(ref.path);
-        if (state?.exists && state.ownerId === ownerId) {
-          ops.push((b) => b.update(ref, { ...sanitizeBranchStockForUpdate(bs), updatedAt: serverTimestamp() }));
-        } else if (!state?.exists) {
-          ops.push((b) => b.set(ref, { ...bs, createdAt: serverTimestamp(), updatedAt: serverTimestamp() }));
-        }
+      for (const bs of restoredBranchStock) {
+        ops.push((b) =>
+          b.set(invDoc('branchStock', bs.id), { ...bs, ownerId, createdAt: serverTimestamp(), updatedAt: serverTimestamp() })
+        );
       }
-      for (const c of cleanCategories) {
-        const ref = invDoc('categories', c.id);
-        const state = existingMap.get(ref.path);
-        if (state?.exists && state.ownerId === ownerId) {
-          ops.push((b) => b.update(ref, { ...sanitizeCategoryForUpdate(c), updatedAt: serverTimestamp() }));
-        } else if (!state?.exists) {
-          ops.push((b) => b.set(ref, { ...c, createdAt: serverTimestamp(), updatedAt: serverTimestamp() }));
-        }
+      for (const c of payload.categories) {
+        ops.push((b) =>
+          b.set(invDoc('categories', c.id), { ...c, ownerId, createdAt: serverTimestamp(), updatedAt: serverTimestamp() })
+        );
       }
-      for (const img of cleanImages) {
-        const ref = invDoc('images', img.id);
-        const state = existingMap.get(ref.path);
-        if (state?.exists && state.ownerId === ownerId) {
-          ops.push((b) => b.update(ref, { dataUrl: img.dataUrl, updatedAt: serverTimestamp() }));
-        } else if (!state?.exists) {
-          ops.push((b) => b.set(ref, { ...img, createdAt: serverTimestamp(), updatedAt: serverTimestamp() }));
-        }
+      for (const img of payload.images) {
+        ops.push((b) =>
+          b.set(invDoc('images', img.id), { ...img, ownerId, createdAt: serverTimestamp(), updatedAt: serverTimestamp() })
+        );
       }
-      const seenSkuDocIds = new Set<string>();
-      for (const m of cleanModels) {
-        const ref = invDoc('models', m.id);
-        const state = existingMap.get(ref.path);
-        if (state?.exists && state.ownerId === ownerId) {
-          ops.push((b) => b.update(ref, { ...sanitizeModelForUpdate(m), updatedAt: serverTimestamp() }));
-        } else if (!state?.exists) {
-          ops.push((b) => b.set(ref, { ...m, createdAt: serverTimestamp(), updatedAt: serverTimestamp() }));
-        }
-        const skuEntry = buildSkuEntryForCreate(m, ownerId);
-        if (!seenSkuDocIds.has(skuEntry.docId)) {
-          seenSkuDocIds.add(skuEntry.docId);
-          const skuRef = invDoc('skus', skuEntry.docId);
-          const skuState = existingMap.get(skuRef.path);
-          if (!skuState?.exists) {
-            ops.push((b) => b.set(skuRef, { ...skuEntry.data, createdAt: serverTimestamp(), updatedAt: serverTimestamp() }));
-          }
-        }
+      for (const m of payload.models) {
+        ops.push((b) =>
+          b.set(invDoc('models', m.id), { ...m, ownerId, createdAt: serverTimestamp(), updatedAt: serverTimestamp() })
+        );
       }
-      const seenBarcodeDocIds = new Set<string>();
-      for (const v of cleanVariants) {
-        const ref = invDoc('variants', v.id);
-        const state = existingMap.get(ref.path);
-        if (state?.exists && state.ownerId === ownerId) {
-          ops.push((b) => b.update(ref, { ...sanitizeVariantForMetaUpdate(v), updatedAt: serverTimestamp() }));
-          ops.push((b) => b.update(ref, { ...sanitizeVariantForQtyUpdate(v), updatedAt: serverTimestamp() }));
-        } else if (!state?.exists) {
-          ops.push((b) => b.set(ref, { ...v, createdAt: serverTimestamp(), updatedAt: serverTimestamp() }));
-        }
-        const barcodeEntry = buildBarcodeEntryForCreate(v, ownerId);
-        if (!seenBarcodeDocIds.has(barcodeEntry.docId)) {
-          seenBarcodeDocIds.add(barcodeEntry.docId);
-          const bRef = invDoc('barcodes', barcodeEntry.docId);
-          const bState = existingMap.get(bRef.path);
-          if (!bState?.exists) {
-            ops.push((b) =>
-              b.set(bRef, {
-                ...barcodeEntry.data,
-                createdAt: serverTimestamp(),
-                updatedAt: serverTimestamp(),
-              })
-            );
-          }
-        }
+      for (const v of payload.variants) {
+        ops.push((b) =>
+          b.set(invDoc('variants', v.id), { ...v, ownerId, createdAt: serverTimestamp(), updatedAt: serverTimestamp() })
+        );
+        ops.push((b) =>
+          b.set(invDoc('barcodes', makeBarcodeDocId(ownerId, v.barcode)), {
+            barcode: v.barcode,
+            ownerId,
+            variantId: v.id,
+            modelId: v.modelId,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          })
+        );
       }
 
       for (let i = 0; i < ops.length; i += 400) {

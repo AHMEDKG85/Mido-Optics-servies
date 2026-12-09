@@ -12,7 +12,6 @@ import {
   getDocFromServer,
   getFirestore,
   initializeFirestore,
-  memoryLocalCache,
   persistentLocalCache,
   persistentMultipleTabManager,
 } from 'firebase/firestore';
@@ -20,32 +19,15 @@ import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
 
-function canUsePersistentFirestoreCache(): boolean {
-  if (typeof window === 'undefined' || typeof indexedDB === 'undefined') {
-    return false;
-  }
-  try {
-    const probeKey = '__mido_fs_storage_probe__';
-    window.localStorage.setItem(probeKey, '1');
-    const stored = window.localStorage.getItem(probeKey);
-    window.localStorage.removeItem(probeKey);
-    return stored === '1';
-  } catch {
-    return false;
-  }
-}
-
 let firestoreInstance: Firestore;
 try {
   firestoreInstance = initializeFirestore(
     app,
     {
       experimentalAutoDetectLongPolling: true,
-      localCache: canUsePersistentFirestoreCache()
-        ? persistentLocalCache({
-            tabManager: persistentMultipleTabManager(),
-          })
-        : memoryLocalCache(),
+      localCache: persistentLocalCache({
+        tabManager: persistentMultipleTabManager(),
+      }),
     },
     firebaseConfig.firestoreDatabaseId
   );
@@ -145,9 +127,7 @@ export async function testConnection(): Promise<ConnectionTestResult> {
   }
 }
 
-if (typeof navigator === 'undefined' || navigator.onLine !== false) {
-  void testConnection();
-}
+void testConnection();
 
 export async function signInWithGoogle(): Promise<User> {
   const provider = new GoogleAuthProvider();

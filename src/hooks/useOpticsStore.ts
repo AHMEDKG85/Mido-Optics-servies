@@ -54,8 +54,6 @@ import {
   PendingSyncSummaryItem,
   PendingWebOrderSyncOp,
   PendingWebProductSyncOp,
-  PIN_PORTAL_READY_WA_TEMPLATE,
-  PIN_PORTAL_WA_TEMPLATE,
   PriceItem,
   PriceItemCategory,
   RepairRecord,
@@ -72,16 +70,8 @@ import {
 import {
   advanceHist,
   applyCustomerDeliverySettlement,
-  applyCustomerStageTransition,
   applyRepairDeliverySettlement,
-  applyRepairStageTransition,
-  buildCustomerDeliveryFirestorePatch,
-  buildCustomerStageFirestorePatch,
-  buildRepairDeliveryFirestorePatch,
-  buildRepairStageFirestorePatch,
   buildStorefrontSlug,
-  buildTrackDeliveryFirestorePatch,
-  buildTrackStageFirestorePatch,
   clampNumber,
   classifyFirestoreSyncError,
   DEFAULT_STOREFRONT_WEBSITE_URL,
@@ -93,7 +83,6 @@ import {
   mapWebOrderToCustomerInput,
   mapWebProductToStorefrontLens,
   mapWebProductToStorefrontProduct,
-  mergeRecordsWithOverrides,
   normalizeCustomerFamilyRole,
   normalizeCustomerRecord,
   normalizeGlassesItems,
@@ -136,7 +125,9 @@ import {
 } from '../utils/family';
 import {
   buildTrackingSyncPayload,
+  DEFAULT_SUGGESTED_TRACKING_PORTAL_URL,
   deriveTrackingCode,
+  generateTrackingPin,
   hashPinSha256Salted,
   resolveEffectiveTrackingPortalUrl,
   sanitizeTrackingPin,
@@ -214,18 +205,9 @@ function writeLastSyncAt(ts: number | null): void {
   }
 }
 
-function isRetryableSetDocError(err: unknown): boolean {
-  const code = (err as { code?: string })?.code;
-  return code === 'already-exists' || code === 'permission-denied';
-}
-
 function resolveUpgradedWaTemplate(raw: unknown): string {
   const val = String(raw || '').trim();
-  if (
-    !val ||
-    val === LEGACY_DEFAULT_WA_TEMPLATE ||
-    val === PIN_PORTAL_WA_TEMPLATE
-  ) {
+  if (!val || val === LEGACY_DEFAULT_WA_TEMPLATE) {
     return DEFAULT_WA_TEMPLATE;
   }
   return val.slice(0, 600);
@@ -233,11 +215,7 @@ function resolveUpgradedWaTemplate(raw: unknown): string {
 
 function resolveUpgradedReadyWaTemplate(raw: unknown): string {
   const val = String(raw || '').trim();
-  if (
-    !val ||
-    val === LEGACY_DEFAULT_READY_WA_TEMPLATE ||
-    val === PIN_PORTAL_READY_WA_TEMPLATE
-  ) {
+  if (!val || val === LEGACY_DEFAULT_READY_WA_TEMPLATE) {
     return DEFAULT_READY_WA_TEMPLATE;
   }
   return val.slice(0, 600);
@@ -263,7 +241,7 @@ const DEFAULT_SETTINGS: ShopSettings = {
   feedbackWaTemplate: DEFAULT_FEEDBACK_WA_TEMPLATE,
   birthdayWaTemplate: DEFAULT_BIRTHDAY_WA_TEMPLATE,
   publicBaseUrl: '',
-  trackingPortalUrl: '',
+  trackingPortalUrl: DEFAULT_SUGGESTED_TRACKING_PORTAL_URL,
   websiteUrl: DEFAULT_STOREFRONT_WEBSITE_URL,
   autoTransferWebOrdersToWhatsApp: true,
 };
@@ -759,29 +737,7 @@ export function useOpticsStore() {
   const knownServerWebProductIds = useRef<Set<string>>(new Set());
   const knownServerWebOrderIds = useRef<Set<string>>(new Set());
   const autoConvertedOrderIds = useRef<Set<string>>(new Set());
-  const customersRef = useRef<CustomerRecord[]>(customers);
-  const repairsRef = useRef<RepairRecord[]>(repairs);
-  const inFlightCustomerOverridesRef = useRef<Map<string, { record: CustomerRecord; seq: number }>>(
-    new Map()
-  );
-  const inFlightRepairOverridesRef = useRef<Map<string, { record: RepairRecord; seq: number }>>(
-    new Map()
-  );
-  const opSeqCounterRef = useRef<number>(0);
   const isFlushing = useRef(false);
-
-  useEffect(() => {
-    customersRef.current = customers;
-  }, [customers]);
-
-  useEffect(() => {
-    repairsRef.current = repairs;
-  }, [repairs]);
-
-  const nextOpSeq = useCallback(() => {
-    opSeqCounterRef.current += 1;
-    return opSeqCounterRef.current;
-  }, []);
 
   const appendSyncErrorLog = useCallback(
     (params: {
@@ -913,6 +869,7 @@ export function useOpticsStore() {
       const tok = sanitizeToken(record.tok);
       const customerRef = doc(db, 'customers', id);
       const trackRef = doc(db, 'track', tok);
+      const batch = writeBatch(db);
 
       let existsOnServer = knownServerCustomerIds.current.has(id);
       if (!existsOnServer) {
@@ -972,75 +929,83 @@ export function useOpticsStore() {
       const safeDelivered = Boolean(record.delivered);
       const safeTrackingPin = sanitizeTrackingPin(record.trackingPin);
 
-      const updatePayload = {
-        name: safeName,
-        phone: safePhone,
-        frame: safeFrame,
-        lens: safeLens,
-        framePrice: safeFramePrice,
-        lensPrice: safeLensPrice,
-        total: safeTotal,
-        paid: safePaid,
-        photo: safePhoto,
-        r: safeR,
-        l: safeL,
-        readingR: safeReadingR,
-        readingL: safeReadingL,
-        glassesItems: safeGlassesItems,
-        customerProfileId: safeCustomerProfileId,
-        familyId: safeFamilyId,
-        familyRole: safeFamilyRole,
-        add: safeAdd,
-        ipd: safeIpd,
-        birthday: safeBirthday,
-        usageType: safeUsageType,
-        status: safeStatus,
-        hist: safeHist,
-        ...(safeTrackingPin ? { trackingPin: safeTrackingPin } : {}),
-        pickupDate: safePickupDate,
-        delivered: safeDelivered,
-        updatedAt: serverTimestamp(),
-      };
-
-      const createPayload = {
-        id,
-        ownerId: uid,
-        date: safeDate,
-        ...updatePayload,
-        tok,
-        createdAt: serverTimestamp(),
-      };
-
-      try {
-        if (existsOnServer) {
-          await updateDoc(customerRef, updatePayload);
-        } else {
-          try {
-            await setDoc(customerRef, createPayload);
-          } catch (createErr) {
-            if (!isRetryableSetDocError(createErr)) {
-              throw createErr;
-            }
-            // Cache miss fallback: if record actually exists on server, switch to updateDoc
-            await updateDoc(customerRef, updatePayload);
-          }
-        }
-        knownServerCustomerIds.current.add(id);
-      } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, `customers/${id}`);
+      if (existsOnServer) {
+        batch.update(customerRef, {
+          name: safeName,
+          phone: safePhone,
+          frame: safeFrame,
+          lens: safeLens,
+          framePrice: safeFramePrice,
+          lensPrice: safeLensPrice,
+          total: safeTotal,
+          paid: safePaid,
+          photo: safePhoto,
+          r: safeR,
+          l: safeL,
+          readingR: safeReadingR,
+          readingL: safeReadingL,
+          glassesItems: safeGlassesItems,
+          customerProfileId: safeCustomerProfileId,
+          familyId: safeFamilyId,
+          familyRole: safeFamilyRole,
+          add: safeAdd,
+          ipd: safeIpd,
+          birthday: safeBirthday,
+          usageType: safeUsageType,
+          status: safeStatus,
+          hist: safeHist,
+          ...(safeTrackingPin ? { trackingPin: safeTrackingPin } : {}),
+          pickupDate: safePickupDate,
+          delivered: safeDelivered,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        batch.set(customerRef, {
+          id,
+          ownerId: uid,
+          date: safeDate,
+          name: safeName,
+          phone: safePhone,
+          frame: safeFrame,
+          lens: safeLens,
+          framePrice: safeFramePrice,
+          lensPrice: safeLensPrice,
+          total: safeTotal,
+          paid: safePaid,
+          photo: safePhoto,
+          r: safeR,
+          l: safeL,
+          readingR: safeReadingR,
+          readingL: safeReadingL,
+          glassesItems: safeGlassesItems,
+          customerProfileId: safeCustomerProfileId,
+          familyId: safeFamilyId,
+          familyRole: safeFamilyRole,
+          add: safeAdd,
+          ipd: safeIpd,
+          birthday: safeBirthday,
+          usageType: safeUsageType,
+          status: safeStatus,
+          hist: safeHist,
+          tok,
+          ...(safeTrackingPin ? { trackingPin: safeTrackingPin } : {}),
+          pickupDate: safePickupDate,
+          delivered: safeDelivered,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
       }
 
-      // Sync public tracking mirror independently so a track rule/doc edge case never rolls back customer record
+      let trackExists = existsOnServer;
       try {
-        let trackExists = existsOnServer;
-        try {
-          const trackSnap = await getDoc(trackRef);
-          trackExists = trackSnap.exists();
-        } catch {
-          trackExists = existsOnServer;
-        }
+        const trackSnap = await getDoc(trackRef);
+        trackExists = trackSnap.exists();
+      } catch {
+        trackExists = existsOnServer;
+      }
 
-        const trackUpdatePayload = {
+      if (trackExists) {
+        batch.update(trackRef, {
           shopName: shopName.slice(0, 80) || 'Mido Optics',
           n: safeName,
           frame: safeFrame,
@@ -1061,156 +1026,44 @@ export function useOpticsStore() {
           pickupDate: safePickupDate,
           delivered: safeDelivered,
           updatedAt: serverTimestamp(),
-        };
-
-        if (trackExists) {
-          await updateDoc(trackRef, trackUpdatePayload);
-        } else {
-          try {
-            await setDoc(trackRef, {
-              tok,
-              ownerId: uid,
-              customerId: id,
-              ...trackUpdatePayload,
-              createdAt: serverTimestamp(),
-            });
-          } catch (trackCreateErr) {
-            if (!isRetryableSetDocError(trackCreateErr)) {
-              throw trackCreateErr;
-            }
-            await updateDoc(trackRef, trackUpdatePayload);
-          }
-        }
-      } catch (trackErr) {
-        appendSyncErrorLog({
-          source: 'firestore',
-          operationType: OperationType.WRITE,
-          path: `track/${tok}`,
-          error: trackErr,
         });
-      }
-    },
-    [appendSyncErrorLog]
-  );
-
-  const commitCustomerStagePatchToFirestore = useCallback(
-    async (record: CustomerRecord, uid: string, shopName: string) => {
-      const id = sanitizeId(record.id);
-      const tok = sanitizeToken(record.tok);
-      const customerRef = doc(db, 'customers', id);
-      const trackRef = doc(db, 'track', tok);
-
-      let existsOnServer = knownServerCustomerIds.current.has(id);
-      if (!existsOnServer) {
-        try {
-          const snap = await getDoc(customerRef);
-          existsOnServer = snap.exists();
-          if (existsOnServer) {
-            knownServerCustomerIds.current.add(id);
-          }
-        } catch {
-          existsOnServer = false;
-        }
-      }
-
-      if (!existsOnServer) {
-        await commitUpsertToFirestore(record, uid, shopName);
-        return;
-      }
-
-      const customerPatch = {
-        ...buildCustomerStageFirestorePatch(record),
-        updatedAt: serverTimestamp(),
-      };
-
-      try {
-        await updateDoc(customerRef, customerPatch);
-        knownServerCustomerIds.current.add(id);
-      } catch (err) {
-        const errCode = (err as { code?: string })?.code;
-        if (errCode === 'not-found') {
-          knownServerCustomerIds.current.delete(id);
-          await commitUpsertToFirestore(record, uid, shopName);
-          return;
-        }
-        handleFirestoreError(err, OperationType.UPDATE, `customers/${id}`);
-      }
-
-      try {
-        await updateDoc(trackRef, {
-          ...buildTrackStageFirestorePatch(record),
+      } else {
+        batch.set(trackRef, {
+          tok,
+          ownerId: uid,
+          customerId: id,
+          shopName: shopName.slice(0, 80) || 'Mido Optics',
+          n: safeName,
+          frame: safeFrame,
+          lens: safeLens,
+          total: safeTotal,
+          paid: safePaid,
+          ph: safePhoto,
+          r: safeR,
+          l: safeL,
+          readingR: safeReadingR,
+          readingL: safeReadingL,
+          glassesItems: safeGlassesItems,
+          add: safeAdd,
+          ipd: safeIpd,
+          usageType: safeUsageType,
+          s: safeStatus,
+          h: safeHist,
+          pickupDate: safePickupDate,
+          delivered: safeDelivered,
+          createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
-      } catch (trackErr) {
-        appendSyncErrorLog({
-          source: 'firestore',
-          operationType: OperationType.UPDATE,
-          path: `track/${tok}`,
-          error: trackErr,
-        });
       }
-    },
-    [appendSyncErrorLog, commitUpsertToFirestore]
-  );
-
-  const commitCustomerDeliveryPatchToFirestore = useCallback(
-    async (record: CustomerRecord, uid: string, shopName: string) => {
-      const id = sanitizeId(record.id);
-      const tok = sanitizeToken(record.tok);
-      const customerRef = doc(db, 'customers', id);
-      const trackRef = doc(db, 'track', tok);
-
-      let existsOnServer = knownServerCustomerIds.current.has(id);
-      if (!existsOnServer) {
-        try {
-          const snap = await getDoc(customerRef);
-          existsOnServer = snap.exists();
-          if (existsOnServer) {
-            knownServerCustomerIds.current.add(id);
-          }
-        } catch {
-          existsOnServer = false;
-        }
-      }
-
-      if (!existsOnServer) {
-        await commitUpsertToFirestore(record, uid, shopName);
-        return;
-      }
-
-      const customerPatch = {
-        ...buildCustomerDeliveryFirestorePatch(record),
-        updatedAt: serverTimestamp(),
-      };
 
       try {
-        await updateDoc(customerRef, customerPatch);
+        await batch.commit();
         knownServerCustomerIds.current.add(id);
       } catch (err) {
-        const errCode = (err as { code?: string })?.code;
-        if (errCode === 'not-found') {
-          knownServerCustomerIds.current.delete(id);
-          await commitUpsertToFirestore(record, uid, shopName);
-          return;
-        }
-        handleFirestoreError(err, OperationType.UPDATE, `customers/${id}`);
-      }
-
-      try {
-        await updateDoc(trackRef, {
-          ...buildTrackDeliveryFirestorePatch(record),
-          updatedAt: serverTimestamp(),
-        });
-      } catch (trackErr) {
-        appendSyncErrorLog({
-          source: 'firestore',
-          operationType: OperationType.UPDATE,
-          path: `track/${tok}`,
-          error: trackErr,
-        });
+        handleFirestoreError(err, OperationType.WRITE, `customers/${id}`);
       }
     },
-    [appendSyncErrorLog, commitUpsertToFirestore]
+    []
   );
 
   const commitDeleteToFirestore = useCallback(async (customerId: string, tok?: string) => {
@@ -1258,36 +1111,35 @@ export function useOpticsStore() {
       const safeCreatedAtMs = Math.max(0, Math.trunc(profile.createdAtMs || Date.now()));
       const safeUpdatedAtMs = Math.max(0, Math.trunc(profile.updatedAtMs || Date.now()));
 
-      const profileUpdatePayload = {
-        name: safeName,
-        phone: safePhone,
-        birthday: safeBirthday,
-        familyId: safeFamilyId,
-        familyRole: safeFamilyRole,
-        defaultRx: safeDefaultRx,
-        notes: safeNotes,
-        updatedAtMs: safeUpdatedAtMs,
-        updatedAt: serverTimestamp(),
-      };
-
       try {
         if (existsOnServer) {
-          await updateDoc(profileRef, profileUpdatePayload);
+          await updateDoc(profileRef, {
+            name: safeName,
+            phone: safePhone,
+            birthday: safeBirthday,
+            familyId: safeFamilyId,
+            familyRole: safeFamilyRole,
+            defaultRx: safeDefaultRx,
+            notes: safeNotes,
+            updatedAtMs: safeUpdatedAtMs,
+            updatedAt: serverTimestamp(),
+          });
         } else {
-          try {
-            await setDoc(profileRef, {
-              id,
-              ownerId: uid,
-              ...profileUpdatePayload,
-              createdAtMs: safeCreatedAtMs,
-              createdAt: serverTimestamp(),
-            });
-          } catch (createErr) {
-            if (!isRetryableSetDocError(createErr)) {
-              throw createErr;
-            }
-            await updateDoc(profileRef, profileUpdatePayload);
-          }
+          await setDoc(profileRef, {
+            id,
+            ownerId: uid,
+            name: safeName,
+            phone: safePhone,
+            birthday: safeBirthday,
+            familyId: safeFamilyId,
+            familyRole: safeFamilyRole,
+            defaultRx: safeDefaultRx,
+            notes: safeNotes,
+            createdAtMs: safeCreatedAtMs,
+            updatedAtMs: safeUpdatedAtMs,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
         }
         knownServerProfileIds.current.add(id);
       } catch (err) {
@@ -1338,33 +1190,29 @@ export function useOpticsStore() {
       const safeCreatedAtMs = Math.max(0, Math.trunc(family.createdAtMs || Date.now()));
       const safeUpdatedAtMs = Math.max(0, Math.trunc(family.updatedAtMs || Date.now()));
 
-      const familyUpdatePayload = {
-        name: safeName,
-        primaryCustomerId: safePrimaryId,
-        members: safeMembers,
-        notes: safeNotes,
-        updatedAtMs: safeUpdatedAtMs,
-        updatedAt: serverTimestamp(),
-      };
-
       try {
         if (existsOnServer) {
-          await updateDoc(familyRef, familyUpdatePayload);
+          await updateDoc(familyRef, {
+            name: safeName,
+            primaryCustomerId: safePrimaryId,
+            members: safeMembers,
+            notes: safeNotes,
+            updatedAtMs: safeUpdatedAtMs,
+            updatedAt: serverTimestamp(),
+          });
         } else {
-          try {
-            await setDoc(familyRef, {
-              id,
-              ownerId: uid,
-              ...familyUpdatePayload,
-              createdAtMs: safeCreatedAtMs,
-              createdAt: serverTimestamp(),
-            });
-          } catch (createErr) {
-            if (!isRetryableSetDocError(createErr)) {
-              throw createErr;
-            }
-            await updateDoc(familyRef, familyUpdatePayload);
-          }
+          await setDoc(familyRef, {
+            id,
+            ownerId: uid,
+            name: safeName,
+            primaryCustomerId: safePrimaryId,
+            members: safeMembers,
+            notes: safeNotes,
+            createdAtMs: safeCreatedAtMs,
+            updatedAtMs: safeUpdatedAtMs,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
         }
         knownServerFamilyIds.current.add(id);
       } catch (err) {
@@ -1410,34 +1258,31 @@ export function useOpticsStore() {
       const safeCreatedAtMs = Math.max(0, Math.trunc(item.createdAtMs || Date.now()));
       const safeUpdatedAtMs = Math.max(0, Math.trunc(item.updatedAtMs || Date.now()));
 
-      const priceUpdatePayload = {
-        name: safeName,
-        category: safeCategory,
-        price: safePrice,
-        notes: safeNotes,
-        photo: safePhoto,
-        updatedAtMs: safeUpdatedAtMs,
-        updatedAt: serverTimestamp(),
-      };
-
       try {
         if (existsOnServer) {
-          await updateDoc(priceRef, priceUpdatePayload);
+          await updateDoc(priceRef, {
+            name: safeName,
+            category: safeCategory,
+            price: safePrice,
+            notes: safeNotes,
+            photo: safePhoto,
+            updatedAtMs: safeUpdatedAtMs,
+            updatedAt: serverTimestamp(),
+          });
         } else {
-          try {
-            await setDoc(priceRef, {
-              id,
-              ownerId: uid,
-              ...priceUpdatePayload,
-              createdAtMs: safeCreatedAtMs,
-              createdAt: serverTimestamp(),
-            });
-          } catch (createErr) {
-            if (!isRetryableSetDocError(createErr)) {
-              throw createErr;
-            }
-            await updateDoc(priceRef, priceUpdatePayload);
-          }
+          await setDoc(priceRef, {
+            id,
+            ownerId: uid,
+            name: safeName,
+            category: safeCategory,
+            price: safePrice,
+            notes: safeNotes,
+            photo: safePhoto,
+            createdAtMs: safeCreatedAtMs,
+            updatedAtMs: safeUpdatedAtMs,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
         }
         knownServerPriceIds.current.add(id);
       } catch (err) {
@@ -1463,6 +1308,7 @@ export function useOpticsStore() {
       const tok = sanitizeToken(record.tok);
       const repairRef = doc(db, 'repairs', id);
       const trackRef = doc(db, 'repairTrack', tok);
+      const batch = writeBatch(db);
 
       let existsOnServer = knownServerRepairIds.current.has(id);
       if (!existsOnServer) {
@@ -1501,57 +1347,55 @@ export function useOpticsStore() {
       const safePickupDate = sanitizePickupDate(record.pickupDate);
       const safeDelivered = Boolean(record.delivered);
 
-      const repairUpdatePayload = {
-        name: safeName,
-        phone: safePhone,
-        glassesType: safeGlasses,
-        weldingType: safeWelding,
-        representativeName: safeRep,
-        cost: safeCost,
-        paid: safePaid,
-        notes: safeNotes,
-        status: safeStatus,
-        hist: safeHist,
-        pickupDate: safePickupDate,
-        delivered: safeDelivered,
-        updatedAt: serverTimestamp(),
-      };
-
-      try {
-        if (existsOnServer) {
-          await updateDoc(repairRef, repairUpdatePayload);
-        } else {
-          try {
-            await setDoc(repairRef, {
-              id,
-              ownerId: uid,
-              date: safeDate,
-              ...repairUpdatePayload,
-              tok,
-              createdAt: serverTimestamp(),
-            });
-          } catch (createErr) {
-            if (!isRetryableSetDocError(createErr)) {
-              throw createErr;
-            }
-            await updateDoc(repairRef, repairUpdatePayload);
-          }
-        }
-        knownServerRepairIds.current.add(id);
-      } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, `repairs/${id}`);
+      if (existsOnServer) {
+        batch.update(repairRef, {
+          name: safeName,
+          phone: safePhone,
+          glassesType: safeGlasses,
+          weldingType: safeWelding,
+          representativeName: safeRep,
+          cost: safeCost,
+          paid: safePaid,
+          notes: safeNotes,
+          status: safeStatus,
+          hist: safeHist,
+          pickupDate: safePickupDate,
+          delivered: safeDelivered,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        batch.set(repairRef, {
+          id,
+          ownerId: uid,
+          date: safeDate,
+          name: safeName,
+          phone: safePhone,
+          glassesType: safeGlasses,
+          weldingType: safeWelding,
+          representativeName: safeRep,
+          cost: safeCost,
+          paid: safePaid,
+          notes: safeNotes,
+          status: safeStatus,
+          hist: safeHist,
+          tok,
+          pickupDate: safePickupDate,
+          delivered: safeDelivered,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
       }
 
+      let trackExists = existsOnServer;
       try {
-        let trackExists = existsOnServer;
-        try {
-          const trackSnap = await getDoc(trackRef);
-          trackExists = trackSnap.exists();
-        } catch {
-          trackExists = existsOnServer;
-        }
+        const trackSnap = await getDoc(trackRef);
+        trackExists = trackSnap.exists();
+      } catch {
+        trackExists = existsOnServer;
+      }
 
-        const repairTrackUpdatePayload = {
+      if (trackExists) {
+        batch.update(trackRef, {
           shopName: shopName.slice(0, 80) || 'Mido Optics',
           n: safeName,
           glassesType: safeGlasses,
@@ -1564,158 +1408,36 @@ export function useOpticsStore() {
           pickupDate: safePickupDate,
           delivered: safeDelivered,
           updatedAt: serverTimestamp(),
-        };
-
-        if (trackExists) {
-          await updateDoc(trackRef, repairTrackUpdatePayload);
-        } else {
-          try {
-            await setDoc(trackRef, {
-              tok,
-              ownerId: uid,
-              repairId: id,
-              ...repairTrackUpdatePayload,
-              createdAt: serverTimestamp(),
-            });
-          } catch (trackCreateErr) {
-            if (!isRetryableSetDocError(trackCreateErr)) {
-              throw trackCreateErr;
-            }
-            await updateDoc(trackRef, repairTrackUpdatePayload);
-          }
-        }
-      } catch (trackErr) {
-        appendSyncErrorLog({
-          source: 'firestore',
-          operationType: OperationType.WRITE,
-          path: `repairTrack/${tok}`,
-          error: trackErr,
         });
-      }
-    },
-    [appendSyncErrorLog]
-  );
-
-  const commitRepairStagePatchToFirestore = useCallback(
-    async (record: RepairRecord, uid: string, shopName: string) => {
-      const id = sanitizeId(record.id, 'r');
-      const tok = sanitizeToken(record.tok);
-      const repairRef = doc(db, 'repairs', id);
-      const trackRef = doc(db, 'repairTrack', tok);
-
-      let existsOnServer = knownServerRepairIds.current.has(id);
-      if (!existsOnServer) {
-        try {
-          const snap = await getDoc(repairRef);
-          existsOnServer = snap.exists();
-          if (existsOnServer) {
-            knownServerRepairIds.current.add(id);
-          }
-        } catch {
-          existsOnServer = false;
-        }
-      }
-
-      if (!existsOnServer) {
-        await commitRepairUpsertToFirestore(record, uid, shopName);
-        return;
-      }
-
-      const stagePatch = buildRepairStageFirestorePatch(record);
-      try {
-        await updateDoc(repairRef, {
-          ...stagePatch,
+      } else {
+        batch.set(trackRef, {
+          tok,
+          ownerId: uid,
+          repairId: id,
+          shopName: shopName.slice(0, 80) || 'Mido Optics',
+          n: safeName,
+          glassesType: safeGlasses,
+          weldingType: safeWelding,
+          representativeName: safeRep,
+          cost: safeCost,
+          paid: safePaid,
+          s: safeStatus,
+          h: safeHist,
+          pickupDate: safePickupDate,
+          delivered: safeDelivered,
+          createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+      }
+
+      try {
+        await batch.commit();
         knownServerRepairIds.current.add(id);
       } catch (err) {
-        const errCode = (err as { code?: string })?.code;
-        if (errCode === 'not-found') {
-          knownServerRepairIds.current.delete(id);
-          await commitRepairUpsertToFirestore(record, uid, shopName);
-          return;
-        }
-        handleFirestoreError(err, OperationType.UPDATE, `repairs/${id}`);
-      }
-
-      try {
-        await updateDoc(trackRef, {
-          s: stagePatch.status,
-          h: stagePatch.hist,
-          updatedAt: serverTimestamp(),
-        });
-      } catch (trackErr) {
-        appendSyncErrorLog({
-          source: 'firestore',
-          operationType: OperationType.UPDATE,
-          path: `repairTrack/${tok}`,
-          error: trackErr,
-        });
+        handleFirestoreError(err, OperationType.WRITE, `repairs/${id}`);
       }
     },
-    [appendSyncErrorLog, commitRepairUpsertToFirestore]
-  );
-
-  const commitRepairDeliveryPatchToFirestore = useCallback(
-    async (record: RepairRecord, uid: string, shopName: string) => {
-      const id = sanitizeId(record.id, 'r');
-      const tok = sanitizeToken(record.tok);
-      const repairRef = doc(db, 'repairs', id);
-      const trackRef = doc(db, 'repairTrack', tok);
-
-      let existsOnServer = knownServerRepairIds.current.has(id);
-      if (!existsOnServer) {
-        try {
-          const snap = await getDoc(repairRef);
-          existsOnServer = snap.exists();
-          if (existsOnServer) {
-            knownServerRepairIds.current.add(id);
-          }
-        } catch {
-          existsOnServer = false;
-        }
-      }
-
-      if (!existsOnServer) {
-        await commitRepairUpsertToFirestore(record, uid, shopName);
-        return;
-      }
-
-      const deliveryPatch = buildRepairDeliveryFirestorePatch(record);
-      try {
-        await updateDoc(repairRef, {
-          ...deliveryPatch,
-          updatedAt: serverTimestamp(),
-        });
-        knownServerRepairIds.current.add(id);
-      } catch (err) {
-        const errCode = (err as { code?: string })?.code;
-        if (errCode === 'not-found') {
-          knownServerRepairIds.current.delete(id);
-          await commitRepairUpsertToFirestore(record, uid, shopName);
-          return;
-        }
-        handleFirestoreError(err, OperationType.UPDATE, `repairs/${id}`);
-      }
-
-      try {
-        await updateDoc(trackRef, {
-          s: deliveryPatch.status,
-          h: deliveryPatch.hist,
-          delivered: deliveryPatch.delivered,
-          paid: deliveryPatch.paid,
-          updatedAt: serverTimestamp(),
-        });
-      } catch (trackErr) {
-        appendSyncErrorLog({
-          source: 'firestore',
-          operationType: OperationType.UPDATE,
-          path: `repairTrack/${tok}`,
-          error: trackErr,
-        });
-      }
-    },
-    [appendSyncErrorLog, commitRepairUpsertToFirestore]
+    []
   );
 
   const commitRepairDeleteToFirestore = useCallback(async (repairId: string, tok?: string) => {
@@ -1761,36 +1483,35 @@ export function useOpticsStore() {
       const safeCreatedAtMs = Math.max(0, Math.trunc(product.createdAtMs || Date.now()));
       const safeUpdatedAtMs = Math.max(0, Math.trunc(product.updatedAtMs || Date.now()));
 
-      const productUpdatePayload = {
-        name: safeName,
-        category: safeCategory,
-        price: safePrice,
-        colors: safeColors,
-        available: safeAvailable,
-        notes: safeNotes,
-        photo: safePhoto,
-        updatedAtMs: safeUpdatedAtMs,
-        updatedAt: serverTimestamp(),
-      };
-
       try {
         if (existsOnServer) {
-          await updateDoc(productRef, productUpdatePayload);
+          await updateDoc(productRef, {
+            name: safeName,
+            category: safeCategory,
+            price: safePrice,
+            colors: safeColors,
+            available: safeAvailable,
+            notes: safeNotes,
+            photo: safePhoto,
+            updatedAtMs: safeUpdatedAtMs,
+            updatedAt: serverTimestamp(),
+          });
         } else {
-          try {
-            await setDoc(productRef, {
-              id,
-              ownerId: uid,
-              ...productUpdatePayload,
-              createdAtMs: safeCreatedAtMs,
-              createdAt: serverTimestamp(),
-            });
-          } catch (createErr) {
-            if (!isRetryableSetDocError(createErr)) {
-              throw createErr;
-            }
-            await updateDoc(productRef, productUpdatePayload);
-          }
+          await setDoc(productRef, {
+            id,
+            ownerId: uid,
+            name: safeName,
+            category: safeCategory,
+            price: safePrice,
+            colors: safeColors,
+            available: safeAvailable,
+            notes: safeNotes,
+            photo: safePhoto,
+            createdAtMs: safeCreatedAtMs,
+            updatedAtMs: safeUpdatedAtMs,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
         }
         knownServerWebProductIds.current.add(id);
       } catch (err) {
@@ -1854,20 +1575,13 @@ export function useOpticsStore() {
         if (existsOnServer) {
           await updateDoc(orderRef, payload);
         } else {
-          try {
-            await setDoc(orderRef, {
-              id,
-              ownerId: uid,
-              ...payload,
-              createdAtMs: Math.max(0, Math.trunc(order.createdAtMs || Date.now())),
-              createdAt: serverTimestamp(),
-            });
-          } catch (createErr) {
-            if (!isRetryableSetDocError(createErr)) {
-              throw createErr;
-            }
-            await updateDoc(orderRef, payload);
-          }
+          await setDoc(orderRef, {
+            id,
+            ownerId: uid,
+            ...payload,
+            createdAtMs: Math.max(0, Math.trunc(order.createdAtMs || Date.now())),
+            createdAt: serverTimestamp(),
+          });
         }
         knownServerWebOrderIds.current.add(id);
       } catch (err) {
@@ -1887,7 +1601,7 @@ export function useOpticsStore() {
     }
   }, []);
 
-  // Flush queued offline/pre-login ops when authenticated & online (isolated per item so one error never blocks others)
+  // Flush queued offline/pre-login ops when authenticated & online
   const flushPendingOps = useCallback(async () => {
     if (!user || !user.emailVerified || !isOnline || isFlushing.current) return;
     if (
@@ -1903,207 +1617,127 @@ export function useOpticsStore() {
     }
 
     isFlushing.current = true;
-    let failureCount = 0;
-    let lastErrMessage = 'تعذر المزامنة';
+    try {
+      const opsToRun = [...pendingOps];
+      const succeededIds = new Set<string>();
+      for (const op of opsToRun) {
+        if (op.type === 'upsert' && op.record) {
+          await commitUpsertToFirestore(op.record, user.uid, settings.shopName);
+          succeededIds.add(op.id);
+        } else if (op.type === 'delete') {
+          await commitDeleteToFirestore(op.customerId, op.tok);
+          succeededIds.add(op.id);
+        }
+      }
+      if (succeededIds.size > 0) {
+        setPendingOps((prev) => prev.filter((op) => !succeededIds.has(op.id)));
+      }
 
-    const recordOpFailure = (path: string, operationType: OperationType, err: unknown) => {
-      failureCount += 1;
+      const profileOpsToRun = [...pendingProfileOps];
+      const succeededProfileIds = new Set<string>();
+      for (const op of profileOpsToRun) {
+        if (op.type === 'upsert' && op.profile) {
+          await commitCustomerProfileUpsertToFirestore(op.profile, user.uid);
+          succeededProfileIds.add(op.id);
+        } else if (op.type === 'delete') {
+          await commitCustomerProfileDeleteToFirestore(op.profileId);
+          succeededProfileIds.add(op.id);
+        }
+      }
+      if (succeededProfileIds.size > 0) {
+        setPendingProfileOps((prev) => prev.filter((op) => !succeededProfileIds.has(op.id)));
+      }
+
+      const familyOpsToRun = [...pendingFamilyOps];
+      const succeededFamilyIds = new Set<string>();
+      for (const op of familyOpsToRun) {
+        if (op.type === 'upsert' && op.family) {
+          await commitFamilyUpsertToFirestore(op.family, user.uid);
+          succeededFamilyIds.add(op.id);
+        } else if (op.type === 'delete') {
+          await commitFamilyDeleteToFirestore(op.familyId);
+          succeededFamilyIds.add(op.id);
+        }
+      }
+      if (succeededFamilyIds.size > 0) {
+        setPendingFamilyOps((prev) => prev.filter((op) => !succeededFamilyIds.has(op.id)));
+      }
+
+      const priceOpsToRun = [...pendingPriceOps];
+      const succeededPriceOpIds = new Set<string>();
+      for (const op of priceOpsToRun) {
+        if (op.type === 'upsert' && op.item) {
+          await commitPriceUpsertToFirestore(op.item, user.uid);
+          succeededPriceOpIds.add(op.id);
+        } else if (op.type === 'delete') {
+          await commitPriceDeleteToFirestore(op.priceId);
+          succeededPriceOpIds.add(op.id);
+        }
+      }
+      if (succeededPriceOpIds.size > 0) {
+        setPendingPriceOps((prev) => prev.filter((op) => !succeededPriceOpIds.has(op.id)));
+      }
+
+      const repairOpsToRun = [...pendingRepairOps];
+      const succeededRepairOpIds = new Set<string>();
+      for (const op of repairOpsToRun) {
+        if (op.type === 'upsert' && op.record) {
+          await commitRepairUpsertToFirestore(op.record, user.uid, settings.shopName);
+          succeededRepairOpIds.add(op.id);
+        } else if (op.type === 'delete') {
+          await commitRepairDeleteToFirestore(op.repairId, op.tok);
+          succeededRepairOpIds.add(op.id);
+        }
+      }
+      if (succeededRepairOpIds.size > 0) {
+        setPendingRepairOps((prev) => prev.filter((op) => !succeededRepairOpIds.has(op.id)));
+      }
+
+      const webProductOpsToRun = [...pendingWebProductOps];
+      const succeededWebProductOpIds = new Set<string>();
+      for (const op of webProductOpsToRun) {
+        if (op.type === 'upsert' && op.product) {
+          await commitWebProductUpsertToFirestore(op.product, user.uid);
+          succeededWebProductOpIds.add(op.id);
+        } else if (op.type === 'delete') {
+          await commitWebProductDeleteToFirestore(op.productId);
+          succeededWebProductOpIds.add(op.id);
+        }
+      }
+      if (succeededWebProductOpIds.size > 0) {
+        setPendingWebProductOps((prev) =>
+          prev.filter((op) => !succeededWebProductOpIds.has(op.id))
+        );
+      }
+
+      const webOrderOpsToRun = [...pendingWebOrderOps];
+      const succeededWebOrderOpIds = new Set<string>();
+      for (const op of webOrderOpsToRun) {
+        if (op.type === 'upsert' && op.order) {
+          await commitWebOrderUpsertToFirestore(op.order, user.uid);
+          succeededWebOrderOpIds.add(op.id);
+        } else if (op.type === 'delete') {
+          await commitWebOrderDeleteToFirestore(op.orderId);
+          succeededWebOrderOpIds.add(op.id);
+        }
+      }
+      if (succeededWebOrderOpIds.size > 0) {
+        setPendingWebOrderOps((prev) =>
+          prev.filter((op) => !succeededWebOrderOpIds.has(op.id))
+        );
+      }
+
+      markSyncSuccess();
+    } catch (err) {
       const msg = err instanceof Error ? err.message : 'تعذر المزامنة';
-      lastErrMessage = msg;
+      setSyncError(msg);
       appendSyncErrorLog({
         source: 'flush',
-        operationType,
-        path,
+        operationType: 'write',
+        path: 'batch-queue',
         error: err,
         rawJson: msg.startsWith('{') ? msg : undefined,
       });
-    };
-
-    try {
-      if (pendingOps.length > 0) {
-        const opsToRun = [...pendingOps];
-        const succeededIds = new Set<string>();
-        for (const op of opsToRun) {
-          try {
-            if (op.type === 'upsert' && op.record) {
-              await commitUpsertToFirestore(op.record, user.uid, settings.shopName);
-              succeededIds.add(op.id);
-            } else if (op.type === 'delete') {
-              await commitDeleteToFirestore(op.customerId, op.tok);
-              succeededIds.add(op.id);
-            }
-          } catch (err) {
-            recordOpFailure(
-              `customers/${op.customerId}`,
-              op.type === 'delete' ? OperationType.DELETE : OperationType.WRITE,
-              err
-            );
-          }
-        }
-        if (succeededIds.size > 0) {
-          setPendingOps((prev) => prev.filter((op) => !succeededIds.has(op.id)));
-        }
-      }
-
-      if (pendingProfileOps.length > 0) {
-        const profileOpsToRun = [...pendingProfileOps];
-        const succeededProfileIds = new Set<string>();
-        for (const op of profileOpsToRun) {
-          try {
-            if (op.type === 'upsert' && op.profile) {
-              await commitCustomerProfileUpsertToFirestore(op.profile, user.uid);
-              succeededProfileIds.add(op.id);
-            } else if (op.type === 'delete') {
-              await commitCustomerProfileDeleteToFirestore(op.profileId);
-              succeededProfileIds.add(op.id);
-            }
-          } catch (err) {
-            recordOpFailure(
-              `customerProfiles/${op.profileId}`,
-              op.type === 'delete' ? OperationType.DELETE : OperationType.WRITE,
-              err
-            );
-          }
-        }
-        if (succeededProfileIds.size > 0) {
-          setPendingProfileOps((prev) => prev.filter((op) => !succeededProfileIds.has(op.id)));
-        }
-      }
-
-      if (pendingFamilyOps.length > 0) {
-        const familyOpsToRun = [...pendingFamilyOps];
-        const succeededFamilyIds = new Set<string>();
-        for (const op of familyOpsToRun) {
-          try {
-            if (op.type === 'upsert' && op.family) {
-              await commitFamilyUpsertToFirestore(op.family, user.uid);
-              succeededFamilyIds.add(op.id);
-            } else if (op.type === 'delete') {
-              await commitFamilyDeleteToFirestore(op.familyId);
-              succeededFamilyIds.add(op.id);
-            }
-          } catch (err) {
-            recordOpFailure(
-              `families/${op.familyId}`,
-              op.type === 'delete' ? OperationType.DELETE : OperationType.WRITE,
-              err
-            );
-          }
-        }
-        if (succeededFamilyIds.size > 0) {
-          setPendingFamilyOps((prev) => prev.filter((op) => !succeededFamilyIds.has(op.id)));
-        }
-      }
-
-      if (pendingPriceOps.length > 0) {
-        const priceOpsToRun = [...pendingPriceOps];
-        const succeededPriceOpIds = new Set<string>();
-        for (const op of priceOpsToRun) {
-          try {
-            if (op.type === 'upsert' && op.item) {
-              await commitPriceUpsertToFirestore(op.item, user.uid);
-              succeededPriceOpIds.add(op.id);
-            } else if (op.type === 'delete') {
-              await commitPriceDeleteToFirestore(op.priceId);
-              succeededPriceOpIds.add(op.id);
-            }
-          } catch (err) {
-            recordOpFailure(
-              `prices/${op.priceId}`,
-              op.type === 'delete' ? OperationType.DELETE : OperationType.WRITE,
-              err
-            );
-          }
-        }
-        if (succeededPriceOpIds.size > 0) {
-          setPendingPriceOps((prev) => prev.filter((op) => !succeededPriceOpIds.has(op.id)));
-        }
-      }
-
-      if (pendingRepairOps.length > 0) {
-        const repairOpsToRun = [...pendingRepairOps];
-        const succeededRepairOpIds = new Set<string>();
-        for (const op of repairOpsToRun) {
-          try {
-            if (op.type === 'upsert' && op.record) {
-              await commitRepairUpsertToFirestore(op.record, user.uid, settings.shopName);
-              succeededRepairOpIds.add(op.id);
-            } else if (op.type === 'delete') {
-              await commitRepairDeleteToFirestore(op.repairId, op.tok);
-              succeededRepairOpIds.add(op.id);
-            }
-          } catch (err) {
-            recordOpFailure(
-              `repairs/${op.repairId}`,
-              op.type === 'delete' ? OperationType.DELETE : OperationType.WRITE,
-              err
-            );
-          }
-        }
-        if (succeededRepairOpIds.size > 0) {
-          setPendingRepairOps((prev) => prev.filter((op) => !succeededRepairOpIds.has(op.id)));
-        }
-      }
-
-      if (pendingWebProductOps.length > 0) {
-        const webProductOpsToRun = [...pendingWebProductOps];
-        const succeededWebProductOpIds = new Set<string>();
-        for (const op of webProductOpsToRun) {
-          try {
-            if (op.type === 'upsert' && op.product) {
-              await commitWebProductUpsertToFirestore(op.product, user.uid);
-              succeededWebProductOpIds.add(op.id);
-            } else if (op.type === 'delete') {
-              await commitWebProductDeleteToFirestore(op.productId);
-              succeededWebProductOpIds.add(op.id);
-            }
-          } catch (err) {
-            recordOpFailure(
-              `webProducts/${op.productId}`,
-              op.type === 'delete' ? OperationType.DELETE : OperationType.WRITE,
-              err
-            );
-          }
-        }
-        if (succeededWebProductOpIds.size > 0) {
-          setPendingWebProductOps((prev) =>
-            prev.filter((op) => !succeededWebProductOpIds.has(op.id))
-          );
-        }
-      }
-
-      if (pendingWebOrderOps.length > 0) {
-        const webOrderOpsToRun = [...pendingWebOrderOps];
-        const succeededWebOrderOpIds = new Set<string>();
-        for (const op of webOrderOpsToRun) {
-          try {
-            if (op.type === 'upsert' && op.order) {
-              await commitWebOrderUpsertToFirestore(op.order, user.uid);
-              succeededWebOrderOpIds.add(op.id);
-            } else if (op.type === 'delete') {
-              await commitWebOrderDeleteToFirestore(op.orderId);
-              succeededWebOrderOpIds.add(op.id);
-            }
-          } catch (err) {
-            recordOpFailure(
-              `webOrders/${op.orderId}`,
-              op.type === 'delete' ? OperationType.DELETE : OperationType.WRITE,
-              err
-            );
-          }
-        }
-        if (succeededWebOrderOpIds.size > 0) {
-          setPendingWebOrderOps((prev) =>
-            prev.filter((op) => !succeededWebOrderOpIds.has(op.id))
-          );
-        }
-      }
-
-      if (failureCount === 0) {
-        markSyncSuccess();
-      } else {
-        setSyncError(lastErrMessage);
-      }
     } finally {
       isFlushing.current = false;
     }
@@ -2204,7 +1838,7 @@ export function useOpticsStore() {
         }
         isFirstSnapshot = false;
 
-        // Merge any un-flushed local pending operations + in-flight overrides on top of snapshot
+        // Merge any un-flushed local pending operations on top of snapshot
         const currentPending = readPendingOps();
         const pendingDeletes = new Set(
           currentPending.filter((op) => op.type === 'delete').map((op) => op.customerId)
@@ -2215,18 +1849,20 @@ export function useOpticsStore() {
             pendingUpserts.set(op.customerId, op.record);
           }
         }
-        const inFlightMap = new Map<string, CustomerRecord>();
-        for (const [id, entry] of inFlightCustomerOverridesRef.current.entries()) {
-          inFlightMap.set(id, entry.record);
+
+        const mergedMap = new Map<string, CustomerRecord>();
+        for (const item of serverList) {
+          if (!pendingDeletes.has(item.id)) {
+            mergedMap.set(item.id, item);
+          }
+        }
+        for (const [id, rec] of pendingUpserts.entries()) {
+          mergedMap.set(id, rec);
         }
 
-        const sorted = mergeRecordsWithOverrides({
-          serverList,
-          pendingDeletes,
-          pendingUpserts,
-          inFlightOverrides: inFlightMap,
-        }).sort((a, b) => Date.parse(b.date) - Date.parse(a.date));
-        customersRef.current = sorted;
+        const sorted = Array.from(mergedMap.values()).sort(
+          (a, b) => Date.parse(b.date) - Date.parse(a.date)
+        );
         setCustomers(sorted);
       },
       (err) => {
@@ -2427,19 +2063,22 @@ export function useOpticsStore() {
             pendingUpserts.set(op.repairId, op.record);
           }
         }
-        const inFlightRepairs = new Map<string, RepairRecord>();
-        for (const [id, entry] of inFlightRepairOverridesRef.current.entries()) {
-          inFlightRepairs.set(id, entry.record);
+
+        const mergedRepairs = new Map<string, RepairRecord>();
+        for (const item of serverRepairs) {
+          if (!pendingDeletes.has(item.id)) {
+            mergedRepairs.set(item.id, item);
+          }
+        }
+        for (const [id, rec] of pendingUpserts.entries()) {
+          mergedRepairs.set(id, rec);
         }
 
-        const sortedRepairs = mergeRecordsWithOverrides({
-          serverList: serverRepairs,
-          pendingDeletes,
-          pendingUpserts,
-          inFlightOverrides: inFlightRepairs,
-        }).sort((a, b) => Date.parse(b.date) - Date.parse(a.date));
-        repairsRef.current = sortedRepairs;
-        setRepairs(sortedRepairs);
+        setRepairs(
+          Array.from(mergedRepairs.values()).sort(
+            (a, b) => Date.parse(b.date) - Date.parse(a.date)
+          )
+        );
       },
       (err) => {
         setSyncError(err.message);
@@ -2864,9 +2503,22 @@ export function useOpticsStore() {
     [persistedProfiles, customers]
   );
 
-  const enqueuePendingCustomerUpsert = useCallback((record: CustomerRecord) => {
-    setPendingOps((prev) => {
-      const next: PendingSyncOp[] = [
+  const queueOrSyncUpsert = useCallback(
+    (record: CustomerRecord) => {
+      if (user && user.emailVerified) {
+        if (isOnline) {
+          void commitUpsertToFirestore(record, user.uid, settings.shopName).catch((err) => {
+            setSyncError(err instanceof Error ? err.message : 'تعذر المزامنة');
+          });
+        } else {
+          // Queue in Firestore offline cache AND local pending backup
+          void commitUpsertToFirestore(record, user.uid, settings.shopName).catch(() => {});
+        }
+        return;
+      }
+
+      // Not signed in yet: store in pending queue so it syncs automatically after sign-in
+      setPendingOps((prev) => [
         ...prev.filter((op) => op.customerId !== record.id),
         {
           id: `op_${record.id}_${Date.now()}`,
@@ -2876,70 +2528,9 @@ export function useOpticsStore() {
           tok: record.tok,
           queuedAt: Date.now(),
         },
-      ];
-      writePendingOps(next);
-      return next;
-    });
-  }, []);
-
-  const syncCustomerWithCommit = useCallback(
-    (
-      record: CustomerRecord,
-      commitFn: (rec: CustomerRecord, uid: string, shopName: string) => Promise<void>
-    ) => {
-      const seq = nextOpSeq();
-      inFlightCustomerOverridesRef.current.set(record.id, { record, seq });
-
-      if (user && user.emailVerified) {
-        void commitFn(record, user.uid, settings.shopName)
-          .then(() => {
-            const active = inFlightCustomerOverridesRef.current.get(record.id);
-            if (active?.seq === seq) {
-              inFlightCustomerOverridesRef.current.delete(record.id);
-            }
-          })
-          .catch((err) => {
-            const msg = err instanceof Error ? err.message : 'تعذر المزامنة';
-            if (isOnline) {
-              setSyncError(msg);
-            }
-            appendSyncErrorLog({
-              source: 'firestore',
-              operationType: OperationType.WRITE,
-              path: `customers/${record.id}`,
-              error: err,
-              rawJson: msg.startsWith('{') ? msg : undefined,
-            });
-            enqueuePendingCustomerUpsert(record);
-            const active = inFlightCustomerOverridesRef.current.get(record.id);
-            if (active?.seq === seq) {
-              inFlightCustomerOverridesRef.current.delete(record.id);
-            }
-          });
-        return;
-      }
-
-      enqueuePendingCustomerUpsert(record);
-      const active = inFlightCustomerOverridesRef.current.get(record.id);
-      if (active?.seq === seq) {
-        inFlightCustomerOverridesRef.current.delete(record.id);
-      }
+      ]);
     },
-    [
-      user,
-      isOnline,
-      settings.shopName,
-      nextOpSeq,
-      appendSyncErrorLog,
-      enqueuePendingCustomerUpsert,
-    ]
-  );
-
-  const queueOrSyncUpsert = useCallback(
-    (record: CustomerRecord) => {
-      syncCustomerWithCommit(record, commitUpsertToFirestore);
-    },
-    [syncCustomerWithCommit, commitUpsertToFirestore]
+    [user, isOnline, settings.shopName, commitUpsertToFirestore]
   );
 
   const queueOrSyncProfileUpsert = useCallback(
@@ -2998,24 +2589,16 @@ export function useOpticsStore() {
       records: CustomerRecord[],
       portalUrlOverride?: string
     ): Promise<{ ok: boolean; syncedCount: number; remoteOk: boolean; message: string }> => {
-      const rawPortal =
-        portalUrlOverride !== undefined
-          ? portalUrlOverride
-          : settings.trackingPortalUrl || '';
-      const cleanPortalUrl = resolveEffectiveTrackingPortalUrl(rawPortal);
-      if (!cleanPortalUrl) {
-        return {
-          ok: true,
-          syncedCount: 0,
-          remoteOk: true,
-          message: 'نظام التتبع المباشر المدمج (#track) مفعّل ويعمل تلقائياً',
-        };
-      }
-
       const validRecords = records.filter((rec) => sanitizeTrackingPin(rec.trackingPin).length >= 4);
       if (validRecords.length === 0) {
         return { ok: true, syncedCount: 0, remoteOk: false, message: 'لا توجد طلبات تحتوي على رمز PIN للمزامنة' };
       }
+
+      const rawPortal =
+        portalUrlOverride !== undefined
+          ? portalUrlOverride
+          : settings.trackingPortalUrl || '';
+      const cleanPortalUrl = sanitizeTrackingPortalUrl(rawPortal);
 
       try {
         const payloads = await Promise.all(
@@ -3107,9 +2690,8 @@ export function useOpticsStore() {
   const deleteCustomerFromTrackingPortal = useCallback(
     async (customer: CustomerRecord | undefined) => {
       if (!customer) return;
-      const cleanPortalUrl = resolveEffectiveTrackingPortalUrl(settings.trackingPortalUrl || '');
-      if (!cleanPortalUrl) return;
       const trackingCode = deriveTrackingCode(customer);
+      const cleanPortalUrl = sanitizeTrackingPortalUrl(settings.trackingPortalUrl || '');
       try {
         const headers: Record<string, string> = { 'Content-Type': 'application/json' };
         if (auth.currentUser) {
@@ -3126,7 +2708,7 @@ export function useOpticsStore() {
           body: JSON.stringify({
             action: 'delete',
             trackingCode,
-            trackingPortalUrl: sanitizeTrackingPortalUrl(cleanPortalUrl),
+            trackingPortalUrl: cleanPortalUrl,
           }),
         });
       } catch {
@@ -3138,42 +2720,46 @@ export function useOpticsStore() {
 
   const syncAllTrackingOrders = useCallback(
     async (portalUrlOverride?: string) => {
-      const effectivePortal = resolveEffectiveTrackingPortalUrl(
-        portalUrlOverride !== undefined ? portalUrlOverride : settings.trackingPortalUrl || ''
-      );
-      if (!effectivePortal) {
-        const msg = `نظام التتبع المباشر المدمج (#track) مفعّل لجميع الطلبات (${customers.length})`;
-        setTrackingSyncStatus({
-          state: 'ok',
-          message: msg,
-          syncedCount: customers.length,
-          lastSyncedAt: Date.now(),
-          remoteOk: true,
-        });
-        return { ok: true, syncedCount: customers.length, remoteOk: true, message: msg };
-      }
-
       setTrackingSyncStatus((prev) => ({
         ...prev,
         state: 'syncing',
         message: 'جاري تجهيز ومزامنة جميع الطلبات مع موقع التتبع...',
       }));
-      return syncCustomersToTrackingPortal(customers, portalUrlOverride);
+
+      const backfilledRecords: CustomerRecord[] = [];
+      let changedCount = 0;
+      const nextCustomers = customers.map((c) => {
+        const existingPin = sanitizeTrackingPin(c.trackingPin);
+        if (existingPin) {
+          backfilledRecords.push(c);
+          return c;
+        }
+        changedCount += 1;
+        const updated: CustomerRecord = { ...c, trackingPin: generateTrackingPin() };
+        backfilledRecords.push(updated);
+        queueOrSyncUpsert(updated);
+        return updated;
+      });
+
+      if (changedCount > 0) {
+        setCustomers(nextCustomers);
+      }
+
+      return syncCustomersToTrackingPortal(backfilledRecords, portalUrlOverride);
     },
-    [customers, settings.trackingPortalUrl, syncCustomersToTrackingPortal]
+    [customers, queueOrSyncUpsert, syncCustomersToTrackingPortal]
   );
 
   const saveCustomer = useCallback(
     (input: CustomerInput): { record: CustomerRecord; isNew: boolean } => {
-      const currentCustomers = customersRef.current;
-      const existing = input.id ? currentCustomers.find((c) => c.id === input.id) : undefined;
+      const existing = input.id ? customers.find((c) => c.id === input.id) : undefined;
       const isNew = !existing;
       const nowIso = new Date().toISOString();
       const nowMs = Date.now();
       const preservedOrNewPin =
         sanitizeTrackingPin(input.trackingPin) ||
         sanitizeTrackingPin(existing?.trackingPin) ||
-        '';
+        generateTrackingPin();
 
       const safeReadingR = sanitizeOptionalEyeTuple(input.readingR);
       const safeReadingL = sanitizeOptionalEyeTuple(input.readingL);
@@ -3322,7 +2908,7 @@ export function useOpticsStore() {
             usageType: cleanUsage,
             status: 0,
             hist: [nowMs],
-            tok: generateUniqueTrackingToken(currentCustomers),
+            tok: generateUniqueTrackingToken(customers),
             trackingPin: preservedOrNewPin,
             pickupDate: sanitizePickupDate(input.pickupDate),
             delivered: false,
@@ -3344,21 +2930,20 @@ export function useOpticsStore() {
           }
           return c.id === record.id ? record : c;
         });
-        const nextList = existing ? mapped : [record, ...mapped];
-        customersRef.current = nextList;
-        return nextList;
+        if (existing) {
+          return mapped;
+        }
+        return [record, ...mapped];
       });
 
       queueOrSyncUpsert(record);
-      if (resolveEffectiveTrackingPortalUrl(settings.trackingPortalUrl)) {
-        void syncCustomersToTrackingPortal([record]);
-      }
+      void syncCustomersToTrackingPortal([record]);
       return { record, isNew };
     },
     [
+      customers,
       customerProfiles,
       user,
-      settings.trackingPortalUrl,
       queueOrSyncUpsert,
       queueOrSyncProfileUpsert,
       syncCustomersToTrackingPortal,
@@ -3624,71 +3209,55 @@ export function useOpticsStore() {
 
   const updateOrderStage = useCallback(
     (customerId: string, nextStage: number): CustomerRecord | null => {
-      const target = customersRef.current.find((c) => c.id === customerId);
+      const target = customers.find((c) => c.id === customerId);
       if (!target) return null;
-      const updated = applyCustomerStageTransition(target, nextStage, Date.now());
-      const nextList = customersRef.current.map((c) => (c.id === customerId ? updated : c));
-      customersRef.current = nextList;
-      setCustomers(nextList);
-      syncCustomerWithCommit(updated, commitCustomerStagePatchToFirestore);
-      if (resolveEffectiveTrackingPortalUrl(settings.trackingPortalUrl)) {
-        void syncCustomersToTrackingPortal([updated]);
-      }
+      const clampedStage = Math.max(0, Math.min(4, Math.trunc(nextStage)));
+      const updated: CustomerRecord = {
+        ...target,
+        trackingPin: sanitizeTrackingPin(target.trackingPin) || generateTrackingPin(),
+        status: clampedStage,
+        hist: advanceHist(target.hist, clampedStage, Date.now()),
+      };
+      setCustomers((prev) => prev.map((c) => (c.id === customerId ? updated : c)));
+      queueOrSyncUpsert(updated);
+      void syncCustomersToTrackingPortal([updated]);
       return updated;
     },
-    [
-      settings.trackingPortalUrl,
-      syncCustomerWithCommit,
-      commitCustomerStagePatchToFirestore,
-      syncCustomersToTrackingPortal,
-    ]
+    [customers, queueOrSyncUpsert, syncCustomersToTrackingPortal]
   );
 
   const markCustomerDelivered = useCallback(
     (customerId: string): CustomerRecord | null => {
-      const target = customersRef.current.find((c) => c.id === customerId);
+      const target = customers.find((c) => c.id === customerId);
       if (!target) return null;
-      const updated = applyCustomerDeliverySettlement(target, Date.now());
-      const nextList = customersRef.current.map((c) => (c.id === customerId ? updated : c));
-      customersRef.current = nextList;
-      setCustomers(nextList);
-      syncCustomerWithCommit(updated, commitCustomerDeliveryPatchToFirestore);
-      if (resolveEffectiveTrackingPortalUrl(settings.trackingPortalUrl)) {
-        void syncCustomersToTrackingPortal([updated]);
-      }
+      const settled = applyCustomerDeliverySettlement(target, Date.now());
+      const updated: CustomerRecord = {
+        ...settled,
+        trackingPin: sanitizeTrackingPin(settled.trackingPin) || generateTrackingPin(),
+      };
+      setCustomers((prev) => prev.map((c) => (c.id === customerId ? updated : c)));
+      queueOrSyncUpsert(updated);
+      void syncCustomersToTrackingPortal([updated]);
       return updated;
     },
-    [
-      settings.trackingPortalUrl,
-      syncCustomerWithCommit,
-      commitCustomerDeliveryPatchToFirestore,
-      syncCustomersToTrackingPortal,
-    ]
+    [customers, queueOrSyncUpsert, syncCustomersToTrackingPortal]
   );
 
   const restoreCustomerOrder = useCallback(
     (customerId: string): CustomerRecord | null => {
-      const target = customersRef.current.find((c) => c.id === customerId);
+      const target = customers.find((c) => c.id === customerId);
       if (!target) return null;
       const updated: CustomerRecord = {
         ...target,
+        trackingPin: sanitizeTrackingPin(target.trackingPin) || generateTrackingPin(),
         delivered: false,
       };
-      const nextList = customersRef.current.map((c) => (c.id === customerId ? updated : c));
-      customersRef.current = nextList;
-      setCustomers(nextList);
-      syncCustomerWithCommit(updated, commitCustomerDeliveryPatchToFirestore);
-      if (resolveEffectiveTrackingPortalUrl(settings.trackingPortalUrl)) {
-        void syncCustomersToTrackingPortal([updated]);
-      }
+      setCustomers((prev) => prev.map((c) => (c.id === customerId ? updated : c)));
+      queueOrSyncUpsert(updated);
+      void syncCustomersToTrackingPortal([updated]);
       return updated;
     },
-    [
-      settings.trackingPortalUrl,
-      syncCustomerWithCommit,
-      commitCustomerDeliveryPatchToFirestore,
-      syncCustomersToTrackingPortal,
-    ]
+    [customers, queueOrSyncUpsert, syncCustomersToTrackingPortal]
   );
 
   const deleteCustomer = useCallback(
@@ -3713,24 +3282,21 @@ export function useOpticsStore() {
         ]);
       }
 
-      if (resolveEffectiveTrackingPortalUrl(settings.trackingPortalUrl)) {
-        void deleteCustomerFromTrackingPortal(target);
-      }
+      void deleteCustomerFromTrackingPortal(target);
     },
-    [
-      customers,
-      user,
-      settings.trackingPortalUrl,
-      commitDeleteToFirestore,
-      deleteCustomerFromTrackingPortal,
-    ]
+    [customers, user, commitDeleteToFirestore, deleteCustomerFromTrackingPortal]
   );
 
   const importCustomers = useCallback(
     (rawArray: unknown[]): number => {
       const normalized = rawArray
         .map(normalizeCustomerRecord)
-        .filter((x): x is CustomerRecord => x !== null);
+        .filter((x): x is CustomerRecord => x !== null)
+        .map((rec) =>
+          sanitizeTrackingPin(rec.trackingPin)
+            ? rec
+            : { ...rec, trackingPin: generateTrackingPin() }
+        );
       if (normalized.length === 0) return 0;
 
       setCustomers((prev) => {
@@ -3745,12 +3311,10 @@ export function useOpticsStore() {
       for (const rec of normalized) {
         queueOrSyncUpsert(rec);
       }
-      if (resolveEffectiveTrackingPortalUrl(settings.trackingPortalUrl)) {
-        void syncCustomersToTrackingPortal(normalized);
-      }
+      void syncCustomersToTrackingPortal(normalized);
       return normalized.length;
     },
-    [settings.trackingPortalUrl, queueOrSyncUpsert, syncCustomersToTrackingPortal]
+    [queueOrSyncUpsert, syncCustomersToTrackingPortal]
   );
 
   const loadSampleData = useCallback(() => {
@@ -3812,19 +3376,19 @@ export function useOpticsStore() {
             updatedAt: serverTimestamp(),
           };
           if (snap.exists()) {
-            await updateDoc(settingsRef, payload);
-          } else {
-            try {
-              await setDoc(settingsRef, {
+            await setDoc(
+              settingsRef,
+              {
                 ...payload,
-                createdAt: serverTimestamp(),
-              });
-            } catch (createErr) {
-              if (!isRetryableSetDocError(createErr)) {
-                throw createErr;
-              }
-              await updateDoc(settingsRef, payload);
-            }
+                createdAt: snap.data().createdAt,
+              },
+              { merge: false }
+            );
+          } else {
+            await setDoc(settingsRef, {
+              ...payload,
+              createdAt: serverTimestamp(),
+            });
           }
           markSyncSuccess();
         } catch (err) {
@@ -3961,9 +3525,20 @@ export function useOpticsStore() {
     return additions.length;
   }, [priceItems, user, queueOrSyncPriceUpsert]);
 
-  const enqueuePendingRepairUpsert = useCallback((record: RepairRecord) => {
-    setPendingRepairOps((prev) => {
-      const next: PendingRepairSyncOp[] = [
+  const queueOrSyncRepairUpsert = useCallback(
+    (record: RepairRecord) => {
+      if (user && user.emailVerified) {
+        if (isOnline) {
+          void commitRepairUpsertToFirestore(record, user.uid, settings.shopName).catch((err) => {
+            setSyncError(err instanceof Error ? err.message : 'تعذر المزامنة');
+          });
+        } else {
+          void commitRepairUpsertToFirestore(record, user.uid, settings.shopName).catch(() => {});
+        }
+        return;
+      }
+
+      setPendingRepairOps((prev) => [
         ...prev.filter((op) => op.repairId !== record.id),
         {
           id: `rep_op_${record.id}_${Date.now()}`,
@@ -3973,75 +3548,14 @@ export function useOpticsStore() {
           tok: record.tok,
           queuedAt: Date.now(),
         },
-      ];
-      writePendingRepairOps(next);
-      return next;
-    });
-  }, []);
-
-  const syncRepairWithCommit = useCallback(
-    (
-      record: RepairRecord,
-      commitFn: (rec: RepairRecord, uid: string, shopName: string) => Promise<void>
-    ) => {
-      const seq = nextOpSeq();
-      inFlightRepairOverridesRef.current.set(record.id, { record, seq });
-
-      if (user && user.emailVerified) {
-        void commitFn(record, user.uid, settings.shopName)
-          .then(() => {
-            const active = inFlightRepairOverridesRef.current.get(record.id);
-            if (active?.seq === seq) {
-              inFlightRepairOverridesRef.current.delete(record.id);
-            }
-          })
-          .catch((err) => {
-            const msg = err instanceof Error ? err.message : 'تعذر المزامنة';
-            if (isOnline) {
-              setSyncError(msg);
-            }
-            appendSyncErrorLog({
-              source: 'firestore',
-              operationType: OperationType.WRITE,
-              path: `repairs/${record.id}`,
-              error: err,
-              rawJson: msg.startsWith('{') ? msg : undefined,
-            });
-            enqueuePendingRepairUpsert(record);
-            const active = inFlightRepairOverridesRef.current.get(record.id);
-            if (active?.seq === seq) {
-              inFlightRepairOverridesRef.current.delete(record.id);
-            }
-          });
-        return;
-      }
-
-      enqueuePendingRepairUpsert(record);
-      const active = inFlightRepairOverridesRef.current.get(record.id);
-      if (active?.seq === seq) {
-        inFlightRepairOverridesRef.current.delete(record.id);
-      }
+      ]);
     },
-    [
-      user,
-      isOnline,
-      settings.shopName,
-      nextOpSeq,
-      appendSyncErrorLog,
-      enqueuePendingRepairUpsert,
-    ]
-  );
-
-  const queueOrSyncRepairUpsert = useCallback(
-    (record: RepairRecord) => {
-      syncRepairWithCommit(record, commitRepairUpsertToFirestore);
-    },
-    [syncRepairWithCommit, commitRepairUpsertToFirestore]
+    [user, isOnline, settings.shopName, commitRepairUpsertToFirestore]
   );
 
   const saveRepair = useCallback(
     (input: RepairInput): { record: RepairRecord; isNew: boolean } => {
-      const existing = input.id ? repairsRef.current.find((r) => r.id === input.id) : undefined;
+      const existing = input.id ? repairs.find((r) => r.id === input.id) : undefined;
       const isNew = !existing;
       const nowIso = new Date().toISOString();
 
@@ -4078,62 +3592,60 @@ export function useOpticsStore() {
           };
 
       setRepairs((prev) => {
-        const nextList = existing
-          ? prev.map((item) => (item.id === record.id ? record : item))
-          : [record, ...prev];
-        repairsRef.current = nextList;
-        return nextList;
+        if (existing) {
+          return prev.map((item) => (item.id === record.id ? record : item));
+        }
+        return [record, ...prev];
       });
 
       queueOrSyncRepairUpsert(record);
       return { record, isNew };
     },
-    [user, queueOrSyncRepairUpsert]
+    [repairs, user, queueOrSyncRepairUpsert]
   );
 
   const updateRepairStage = useCallback(
     (repairId: string, nextStage: number): RepairRecord | null => {
-      const target = repairsRef.current.find((r) => r.id === repairId);
+      const target = repairs.find((r) => r.id === repairId);
       if (!target) return null;
-      const updated = applyRepairStageTransition(target, nextStage, Date.now());
-      const nextList = repairsRef.current.map((r) => (r.id === repairId ? updated : r));
-      repairsRef.current = nextList;
-      setRepairs(nextList);
-      syncRepairWithCommit(updated, commitRepairStagePatchToFirestore);
+      const clampedStage = Math.max(0, Math.min(4, Math.trunc(nextStage)));
+      const updated: RepairRecord = {
+        ...target,
+        status: clampedStage,
+        hist: advanceHist(target.hist, clampedStage, Date.now()),
+      };
+      setRepairs((prev) => prev.map((r) => (r.id === repairId ? updated : r)));
+      queueOrSyncRepairUpsert(updated);
       return updated;
     },
-    [syncRepairWithCommit, commitRepairStagePatchToFirestore]
+    [repairs, queueOrSyncRepairUpsert]
   );
 
   const markRepairDelivered = useCallback(
     (repairId: string): RepairRecord | null => {
-      const target = repairsRef.current.find((r) => r.id === repairId);
+      const target = repairs.find((r) => r.id === repairId);
       if (!target) return null;
       const updated = applyRepairDeliverySettlement(target, Date.now());
-      const nextList = repairsRef.current.map((r) => (r.id === repairId ? updated : r));
-      repairsRef.current = nextList;
-      setRepairs(nextList);
-      syncRepairWithCommit(updated, commitRepairDeliveryPatchToFirestore);
+      setRepairs((prev) => prev.map((r) => (r.id === repairId ? updated : r)));
+      queueOrSyncRepairUpsert(updated);
       return updated;
     },
-    [syncRepairWithCommit, commitRepairDeliveryPatchToFirestore]
+    [repairs, queueOrSyncRepairUpsert]
   );
 
   const restoreRepairOrder = useCallback(
     (repairId: string): RepairRecord | null => {
-      const target = repairsRef.current.find((r) => r.id === repairId);
+      const target = repairs.find((r) => r.id === repairId);
       if (!target) return null;
       const updated: RepairRecord = {
         ...target,
         delivered: false,
       };
-      const nextList = repairsRef.current.map((r) => (r.id === repairId ? updated : r));
-      repairsRef.current = nextList;
-      setRepairs(nextList);
-      syncRepairWithCommit(updated, commitRepairDeliveryPatchToFirestore);
+      setRepairs((prev) => prev.map((r) => (r.id === repairId ? updated : r)));
+      queueOrSyncRepairUpsert(updated);
       return updated;
     },
-    [syncRepairWithCommit, commitRepairDeliveryPatchToFirestore]
+    [repairs, queueOrSyncRepairUpsert]
   );
 
   const deleteRepair = useCallback(

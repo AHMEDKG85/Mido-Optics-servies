@@ -1579,9 +1579,8 @@ export function buildReceiptShareSummary(params: {
           })
           .join(' | ')
       : [customer.frame, customer.lens].filter(Boolean).join(' · ');
-    const usesStandalonePortal = trackingUrl.includes('?code=');
-    const trackingCode = usesStandalonePortal ? deriveTrackingCode(customer) : '';
-    const trackingPin = usesStandalonePortal ? sanitizeTrackingPin(customer.trackingPin) : '';
+    const trackingCode = deriveTrackingCode(customer);
+    const trackingPin = sanitizeTrackingPin(customer.trackingPin);
     return [
       `فاتورة من ${shopName} (${invoiceNumber})`,
       `العميل: ${customer.name}`,
@@ -1590,11 +1589,9 @@ export function buildReceiptShareSummary(params: {
       `الإجمالي: ${customer.total} جنيه | المدفوع: ${customer.paid} جنيه | المتبقي: ${
         rest > 0 ? `${rest} جنيه` : 'خالص'
       }`,
-      trackingCode
-        ? trackingPin
-          ? `رمز التتبع: ${trackingCode} | كلمة المرور (PIN): ${trackingPin}`
-          : `رمز التتبع: ${trackingCode}`
-        : '',
+      trackingPin
+        ? `رمز التتبع: ${trackingCode} | كلمة المرور (PIN): ${trackingPin}`
+        : `رمز التتبع: ${trackingCode}`,
       `متابعة الطلب: ${trackingUrl}`,
     ]
       .filter(Boolean)
@@ -2953,168 +2950,10 @@ export function buildReviewReplyWhatsAppUrl(params: {
     : `https://wa.me/?text=${encodeURIComponent(message)}`;
 }
 
-function normalizeHistForFirestorePatch(
-  hist: Array<number | null> | undefined,
-  fallbackMs = Date.now()
-): Array<number | null> {
-  const safe = sanitizeHist(hist);
-  if (safe.length === 0) {
-    return [Math.max(0, Math.trunc(fallbackMs))];
-  }
-  if (safe[0] === undefined) {
-    safe[0] = Math.max(0, Math.trunc(fallbackMs));
-  }
-  return safe;
-}
 
-export function applyCustomerStageTransition(
-  record: CustomerRecord,
-  nextStage: number,
-  nowMs = Date.now()
-): CustomerRecord {
-  const clampedStage = Math.max(0, Math.min(ORDER_STAGES.length - 1, Math.trunc(nextStage)));
-  return {
-    ...record,
-    status: clampedStage,
-    hist: advanceHist(record.hist, clampedStage, nowMs),
-  };
-}
 
-export function buildCustomerStageFirestorePatch(
-  record: Pick<CustomerRecord, 'status' | 'hist'>,
-  fallbackMs = Date.now()
-): {
-  status: number;
-  hist: Array<number | null>;
-} {
-  const status = Math.max(0, Math.min(ORDER_STAGES.length - 1, Math.trunc(record.status || 0)));
-  return {
-    status,
-    hist: normalizeHistForFirestorePatch(record.hist, fallbackMs),
-  };
-}
 
-export function buildCustomerDeliveryFirestorePatch(
-  record: Pick<CustomerRecord, 'status' | 'hist' | 'delivered' | 'paid'>,
-  fallbackMs = Date.now()
-): {
-  status: number;
-  hist: Array<number | null>;
-  delivered: boolean;
-  paid: number;
-} {
-  const status = Math.max(0, Math.min(ORDER_STAGES.length - 1, Math.trunc(record.status || 0)));
-  return {
-    status,
-    hist: normalizeHistForFirestorePatch(record.hist, fallbackMs),
-    delivered: Boolean(record.delivered),
-    paid: clampNumber(record.paid),
-  };
-}
 
-export function buildTrackStageFirestorePatch(
-  record: Pick<CustomerRecord, 'status' | 'hist'>,
-  fallbackMs = Date.now()
-): {
-  s: number;
-  h: Array<number | null>;
-} {
-  const stagePatch = buildCustomerStageFirestorePatch(record, fallbackMs);
-  return {
-    s: stagePatch.status,
-    h: stagePatch.hist,
-  };
-}
 
-export function buildTrackDeliveryFirestorePatch(
-  record: Pick<CustomerRecord, 'status' | 'hist' | 'delivered' | 'paid'>,
-  fallbackMs = Date.now()
-): {
-  s: number;
-  h: Array<number | null>;
-  delivered: boolean;
-  paid: number;
-} {
-  const deliveryPatch = buildCustomerDeliveryFirestorePatch(record, fallbackMs);
-  return {
-    s: deliveryPatch.status,
-    h: deliveryPatch.hist,
-    delivered: deliveryPatch.delivered,
-    paid: deliveryPatch.paid,
-  };
-}
 
-export function applyRepairStageTransition(
-  record: RepairRecord,
-  nextStage: number,
-  nowMs = Date.now()
-): RepairRecord {
-  const clampedStage = Math.max(0, Math.min(REPAIR_STAGES.length - 1, Math.trunc(nextStage)));
-  return {
-    ...record,
-    status: clampedStage,
-    hist: advanceHist(record.hist, clampedStage, nowMs),
-  };
-}
 
-export function buildRepairStageFirestorePatch(
-  record: Pick<RepairRecord, 'status' | 'hist'>,
-  fallbackMs = Date.now()
-): {
-  status: number;
-  hist: Array<number | null>;
-} {
-  const status = Math.max(0, Math.min(REPAIR_STAGES.length - 1, Math.trunc(record.status || 0)));
-  return {
-    status,
-    hist: normalizeHistForFirestorePatch(record.hist, fallbackMs),
-  };
-}
-
-export function buildRepairDeliveryFirestorePatch(
-  record: Pick<RepairRecord, 'status' | 'hist' | 'delivered' | 'paid'>,
-  fallbackMs = Date.now()
-): {
-  status: number;
-  hist: Array<number | null>;
-  delivered: boolean;
-  paid: number;
-} {
-  const status = Math.max(0, Math.min(REPAIR_STAGES.length - 1, Math.trunc(record.status || 0)));
-  return {
-    status,
-    hist: normalizeHistForFirestorePatch(record.hist, fallbackMs),
-    delivered: Boolean(record.delivered),
-    paid: clampNumber(record.paid),
-  };
-}
-
-export function mergeRecordsWithOverrides<T extends { id: string }>(params: {
-  serverList: T[];
-  pendingDeletes: Set<string>;
-  pendingUpserts: Map<string, T>;
-  inFlightOverrides?: Map<string, T>;
-}): T[] {
-  const { serverList, pendingDeletes, pendingUpserts, inFlightOverrides } = params;
-  const mergedMap = new Map<string, T>();
-
-  for (const item of serverList) {
-    if (!pendingDeletes.has(item.id)) {
-      mergedMap.set(item.id, item);
-    }
-  }
-  for (const [id, rec] of pendingUpserts.entries()) {
-    if (!pendingDeletes.has(id)) {
-      mergedMap.set(id, rec);
-    }
-  }
-  if (inFlightOverrides) {
-    for (const [id, rec] of inFlightOverrides.entries()) {
-      if (!pendingDeletes.has(id)) {
-        mergedMap.set(id, rec);
-      }
-    }
-  }
-
-  return Array.from(mergedMap.values());
-}
